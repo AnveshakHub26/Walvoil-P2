@@ -7,7 +7,7 @@
     "api/index.py": {
       "maxDuration": 120,
       "includeFiles": "backend/app/**",
-      "excludeFiles": "{node_modules/**,dist/**,src/**,public/**,backend/samples/**,backend/evaluation/**,backend/logs/**,backend/.cache/**,backend/test_*.py,*.md,*.ts}"
+      "excludeFiles": "{node_modules/**,dist/**,src/**,public/**,backend/samples/**,backend/evaluation/**,backend/logs/**,backend/.cache/**,backend/test_*.py,*.md,*.ts,*.jpg,*.png,*.pdf,*.xlsx}"
     }
   },
   "rewrites": [

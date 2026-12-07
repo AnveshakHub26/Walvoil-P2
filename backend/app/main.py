@@ -26,10 +26,9 @@ from app.services.image_preprocessing import processed_image_store
 
 # ── Structured Logging Configuration ─────────────────────────────────────────
 
-os.makedirs(settings.LOG_DIR, exist_ok=True)
-
 logging_handlers: List[logging.Handler] = [logging.StreamHandler()]
 try:
+    os.makedirs(settings.LOG_DIR, exist_ok=True)
     file_handler = logging.FileHandler(settings.LOG_FILE_PATH, encoding="utf-8")
     logging_handlers.append(file_handler)
 except Exception:

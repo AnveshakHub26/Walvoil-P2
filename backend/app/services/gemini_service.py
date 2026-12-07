@@ -203,6 +203,7 @@ Strict Rules:
 
         payload = {
             "contents": [{
+                "role": "user",
                 "parts": [
                     {"text": prompt},
                     {"inlineData": {"mimeType": "image/jpeg", "data": img_b64}}
@@ -225,17 +226,24 @@ Strict Rules:
                 "thinkingConfig": {"thinkingBudget": 0},
             },
         }
+        use_vertex_only = os.getenv("GEMINI_USE_VERTEX", "false").lower() == "true"
         active_model_used = models[0]
         data: Dict[str, Any] = {}
         success = False
         rate_limited_models: set = set()
         transient_models: List[str] = []
         auth_error: Optional[str] = None
+        location_error: Optional[str] = None
         last_error: str = "Unknown error"
 
-        def _try_model(model_name: str, is_retry: bool = False) -> bool:
-            nonlocal active_model_used, data, auth_error, last_error
-            url = f"https://generativelanguage.googleapis.com/v1beta/models/{model_name}:generateContent?key={active_key}"
+        def _build_url(model_name: str, vertex: bool) -> str:
+            if vertex:
+                return f"https://aiplatform.googleapis.com/v1/publishers/google/models/{model_name}:generateContent?key={active_key}"
+            return f"https://generativelanguage.googleapis.com/v1beta/models/{model_name}:generateContent?key={active_key}"
+
+        def _try_model(model_name: str, is_retry: bool = False, vertex: bool = False) -> bool:
+            nonlocal active_model_used, data, auth_error, location_error, last_error
+            url = _build_url(model_name, vertex=vertex)
             model_payload = {
                 **payload,
                 "generationConfig": model_gen_configs.get(model_name, payload["generationConfig"]),
@@ -247,7 +255,7 @@ Strict Rules:
                     res_json = resp.json()
                     data = _extract_gemini_json(res_json)
                     active_model_used = model_name
-                    logger.info("Successfully transcribed with Gemini model: %s", model_name)
+                    logger.info("Successfully transcribed with Gemini model: %s (vertex=%s)", model_name, vertex)
                     return True
 
                 err_msg = ""
@@ -257,10 +265,18 @@ Strict Rules:
                     err_msg = resp.text[:200]
                 err_msg = _mask_secret(err_msg.strip(), active_key)
 
+                if resp.status_code == 400 and "location is not supported" in err_msg.lower():
+                    location_error = (
+                        f"Server region not supported by consumer Gemini API (HTTP 400: {err_msg})"
+                    )
+                    last_error = location_error
+                    logger.error("Gemini %s rejected server region: %s", model_name, err_msg)
+                    return False
+
                 is_key_error = resp.status_code in (401, 403) or (
                     resp.status_code == 400 and "api key" in err_msg.lower()
                 )
-                if is_key_error:
+                if is_key_error and not (vertex and location_error):
                     auth_error = (
                         f"Gemini API authentication/key error (HTTP {resp.status_code}): "
                         f"{err_msg or 'Invalid or restricted API key'}"
@@ -284,7 +300,7 @@ Strict Rules:
                 logger.warning("Gemini connection/TLS glitch on %s: %s", model_name, safe_exc)
                 if not is_retry:
                     time.sleep(0.3)
-                    return _try_model(model_name, is_retry=True)
+                    return _try_model(model_name, is_retry=True, vertex=vertex)
                 if model_name not in transient_models:
                     transient_models.append(model_name)
             except requests.exceptions.Timeout:
@@ -300,26 +316,40 @@ Strict Rules:
                 logger.warning("Gemini request exception on %s: %s", model_name, safe_exc)
             return False
 
-        # Pass 1: Move across available models immediately on any failure
-        for model_name in models:
-            if _try_model(model_name):
-                success = True
-                break
-            if auth_error:
-                break
-
-        # Pass 2: One brief retry only on models that hit a transient 503/network glitch
-        if not success and not auth_error and transient_models:
-            time.sleep(1.5)
-            for model_name in transient_models[:2]:
-                if _try_model(model_name, is_retry=True):
+        if not use_vertex_only:
+            # Pass 1: Move across available consumer Flash models immediately on any failure
+            for model_name in models:
+                if _try_model(model_name):
                     success = True
+                    break
+                if auth_error or location_error:
+                    break
+
+            # Pass 2: One brief retry only on models that hit a transient 503/network glitch
+            if not success and not auth_error and not location_error and transient_models:
+                time.sleep(1.5)
+                for model_name in transient_models[:2]:
+                    if _try_model(model_name, is_retry=True):
+                        success = True
+                        break
+                    if auth_error or location_error:
+                        break
+
+        # Vertex AI Express path: used explicitly (GEMINI_USE_VERTEX=true) or if consumer endpoint geo-blocked
+        if not success and not auth_error and (use_vertex_only or location_error):
+            for model_name in ["gemini-3.6-flash", "gemini-3-flash-preview", "gemini-2.5-flash"]:
+                if _try_model(model_name, vertex=True):
+                    success = True
+                    location_error = None
                     break
                 if auth_error:
                     break
 
         if auth_error:
             raise RuntimeError(auth_error)
+
+        if location_error and not success:
+            raise RuntimeError(f"Gemini Vision transcription failed ({location_error}).")
 
         if not success or not data:
             if len(rate_limited_models) == len(models):

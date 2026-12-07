@@ -68,7 +68,12 @@ class Settings:
     BACKEND_ROOT: str = os.path.dirname(
         os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
     )
-    LOG_DIR: str = os.getenv("LOG_DIR", os.path.join(BACKEND_ROOT, "logs"))
+    _default_log_dir: str = (
+        "/tmp/walvoil_logs"
+        if os.getenv("VERCEL")
+        else os.path.join(BACKEND_ROOT, "logs")
+    )
+    LOG_DIR: str = os.getenv("LOG_DIR", _default_log_dir)
     LOG_FILE_PATH: str = os.path.join(LOG_DIR, "walvoil_dpr_api.log")
 
     MODEL_CACHE_DIR: str = os.getenv(

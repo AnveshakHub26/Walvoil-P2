@@ -700,11 +700,15 @@ def detect_walvoil_dpr_layout(
         success, enc_buf = cv2.imencode(".png", diag_img)
         if success:
             diag_bytes = enc_buf.tobytes()
-            os.makedirs(DIAGNOSTICS_DIR, exist_ok=True)
             base_name = os.path.splitext(filename)[0]
-            disk_path = os.path.join(DIAGNOSTICS_DIR, f"{base_name}_detected_layout.png")
-            with open(disk_path, "wb") as f_out:
-                f_out.write(diag_bytes)
+            try:
+                os.makedirs(DIAGNOSTICS_DIR, exist_ok=True)
+                disk_path = os.path.join(DIAGNOSTICS_DIR, f"{base_name}_detected_layout.png")
+                with open(disk_path, "wb") as f_out:
+                    f_out.write(diag_bytes)
+            except OSError:
+                # Serverless runtimes (e.g. Vercel) mount source dirs read-only; keep in-memory cache
+                pass
 
             cache_id = processed_image_store.store(diag_bytes, "image/png", f"{base_name}_layout.png")
             diag_url = f"/api/v1/reports/processed/{cache_id}"

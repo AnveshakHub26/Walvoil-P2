@@ -30,51 +30,64 @@ export async function extractPagesFromPdf(
 
   const baseName = pdfFile.name.replace(/\.[^/.]+$/, '').trim() || 'DPR_Report';
 
-  for (let pageNum = 1; pageNum <= totalPages; pageNum++) {
-    if (onProgress) {
-      onProgress(pageNum, totalPages);
+  try {
+    for (let pageNum = 1; pageNum <= totalPages; pageNum++) {
+      if (onProgress) {
+        onProgress(pageNum, totalPages);
+      }
+
+      const page = await pdfDoc.getPage(pageNum);
+      try {
+        const baseViewport = page.getViewport({ scale: 1 });
+        const maxSide = Math.max(baseViewport.width, baseViewport.height) || 1;
+        // Target ~2.2x scale while capping huge scans at 2400px max side
+        const renderScale = Math.min(2.2, 2400 / maxSide);
+        const viewport = page.getViewport({ scale: renderScale });
+
+        const canvas = document.createElement('canvas');
+        canvas.width = Math.floor(viewport.width);
+        canvas.height = Math.floor(viewport.height);
+
+        const context = canvas.getContext('2d', { willReadFrequently: true });
+        if (!context) {
+          continue;
+        }
+
+        // White background for scanned sheets
+        context.fillStyle = '#ffffff';
+        context.fillRect(0, 0, canvas.width, canvas.height);
+
+        // Render PDF page into canvas
+        await page.render({
+          canvas: canvas,
+          canvasContext: context,
+          viewport,
+        }).promise;
+
+        // Convert canvas to JPEG blob
+        const blob = await new Promise<Blob | null>((resolve) => {
+          canvas.toBlob(resolve, 'image/jpeg', 0.88);
+        });
+
+        if (blob) {
+          const pageFileName = `${baseName}_Page_${pageNum}.jpg`;
+          const pageFile = new File([blob], pageFileName, {
+            type: 'image/jpeg',
+            lastModified: Date.now(),
+          });
+          pageFiles.push(pageFile);
+        }
+
+        // Clean up canvas
+        canvas.width = 0;
+        canvas.height = 0;
+      } finally {
+        page.cleanup();
+      }
     }
-
-    const page = await pdfDoc.getPage(pageNum);
-    const viewport = page.getViewport({ scale: 2.2 });
-
-    const canvas = document.createElement('canvas');
-    canvas.width = Math.floor(viewport.width);
-    canvas.height = Math.floor(viewport.height);
-
-    const context = canvas.getContext('2d', { willReadFrequently: true });
-    if (!context) {
-      continue;
-    }
-
-    // White background for scanned sheets
-    context.fillStyle = '#ffffff';
-    context.fillRect(0, 0, canvas.width, canvas.height);
-
-    // Render PDF page into canvas
-    await page.render({
-      canvas: canvas,
-      canvasContext: context,
-      viewport,
-    }).promise;
-
-    // Convert canvas to JPEG blob
-    const blob = await new Promise<Blob | null>((resolve) => {
-      canvas.toBlob(resolve, 'image/jpeg', 0.88);
-    });
-
-    if (blob) {
-      const pageFileName = `${baseName}_Page_${pageNum}.jpg`;
-      const pageFile = new File([blob], pageFileName, {
-        type: 'image/jpeg',
-        lastModified: Date.now(),
-      });
-      pageFiles.push(pageFile);
-    }
-
-    // Clean up canvas
-    canvas.width = 0;
-    canvas.height = 0;
+  } finally {
+    await pdfDoc.cleanup();
+    await loadingTask.destroy();
   }
 
   return pageFiles;

@@ -9,6 +9,8 @@
  * Never invents OCR values or uses fabricated text.
  */
 
+import { compressImageForUpload } from '../utils/imageCompressor';
+
 export interface BackendBoundingBox {
   x: number;
   y: number;
@@ -90,7 +92,8 @@ export function getBackendBaseUrl(): string {
   if (envUrl && typeof envUrl === 'string' && envUrl.trim()) {
     return envUrl.trim().replace(/\/+$/, '');
   }
-  return 'http://localhost:8000';
+  // Empty base URL uses same-origin `/api/...` on unified Vercel deployments & Vite dev proxy
+  return '';
 }
 
 export async function checkBackendStatus(): Promise<{
@@ -173,8 +176,9 @@ export async function recognizeReportScan(
 ): Promise<BackendRecognitionResponse> {
   recordScanAttempt();
   const baseUrl = getBackendBaseUrl();
+  const uploadFile = await compressImageForUpload(file);
   const formData = new FormData();
-  formData.append('file', file, file.name);
+  formData.append('file', uploadFile, uploadFile.name);
 
   const response = await fetch(`${baseUrl}/api/v1/reports/recognize`, {
     method: 'POST',
@@ -183,16 +187,29 @@ export async function recognizeReportScan(
 
   if (!response.ok) {
     let errorDetail = `Recognition request failed with HTTP ${response.status}`;
-    try {
-      const errorJson = await response.json();
-      if (errorJson.detail) {
-        errorDetail =
-          typeof errorJson.detail === 'string'
-            ? errorJson.detail
-            : JSON.stringify(errorJson.detail);
+    if (response.status === 413) {
+      errorDetail = 'Image file is too large for upload (max 4.5 MB). Please try a clearer crop or lower-resolution photo.';
+    } else if (response.status === 504) {
+      errorDetail = 'Recognition timed out while waiting for Gemini Vision. Please click Retry Scan.';
+    } else {
+      try {
+        const rawText = await response.text();
+        if (rawText) {
+          try {
+            const errorJson = JSON.parse(rawText);
+            if (errorJson.detail) {
+              errorDetail =
+                typeof errorJson.detail === 'string'
+                  ? errorJson.detail
+                  : JSON.stringify(errorJson.detail);
+            }
+          } catch {
+            errorDetail = `Recognition failed (HTTP ${response.status}): ${rawText.slice(0, 160)}`;
+          }
+        }
+      } catch {
+        // Use fallback errorDetail
       }
-    } catch {
-      // Use fallback errorDetail
     }
     throw new Error(errorDetail);
   }

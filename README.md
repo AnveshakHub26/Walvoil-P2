@@ -81,33 +81,47 @@ Frontend runs at `http://localhost:5173`.
 
 ---
 
+## Deploying to Vercel (Unified Frontend + Backend)
+
+The repository includes `api/index.py`, `vercel.json`, and root `requirements.txt` so both the React UI and FastAPI backend deploy together on one Vercel domain:
+
+1. Remove any stale `VITE_API_URL` from Vercel Environment Variables so the frontend calls same-origin `/api/v1/...`.
+2. Add `GEMINI_API_KEY` and `ENVIRONMENT=production` under Vercel → Project Settings → Environment Variables.
+3. Oversized camera photos are automatically resized in-browser before upload to stay comfortably under Vercel's 4.5 MB payload limit, while multi-page PDFs (up to 50 MB) are split locally page-by-page before scanning.
+
+---
+
 ## Rate Limits & Usage Notes
 
-- The recognition engine runs on Gemini's Free Tier (15 requests per minute).
-- The UI tracks this limit and shows an active status pill on the review page (`Quota: 15 Scans / Min`).
-- If you hit the 15 req/min cap, the app shows a clear 1-minute cooldown warning with a Retry button instead of crashing or falling back to slow local OCR.
+- The recognition engine tracks a 15 scans/minute sliding window (`X of 15 scans available this min`).
+- Multi-page PDF batches automatically wait and resume when the minute cap is reached instead of failing with rate-limit errors.
 
 ---
 
 ## Project Structure
 
 ```text
+├── api/
+│   └── index.py                       # Vercel serverless FastAPI entrypoint
 ├── backend/
 │   ├── app/
 │   │   ├── api/routes.py              # API endpoints (/upload, /recognize, /layout)
 │   │   ├── core/config.py             # Server config and CORS
 │   │   ├── schemas/recognition.py     # Pydantic models for tables and fields
 │   │   └── services/
-│   │       ├── gemini_service.py      # Vision extraction & 15 RPM rate tracker
+│   │       ├── gemini_service.py      # Vision extraction & fallback routing
 │   │       ├── layout_detection.py    # OpenCV deskew and cell bounding boxes
 │   │       └── image_preprocessing.py # Bilateral filtering and contrast (CLAHE)
 │   └── requirements.txt
 ├── src/
 │   ├── components/
+│   │   ├── common/                    # Shared UI buttons, badges, and quota indicator
 │   │   ├── review/                    # ScanViewer & ReportTable split view
 │   │   └── stages/                    # Upload, Review, and Export stages
 │   ├── services/                      # API client functions
-│   └── utils/                         # Excel generation & data adapters
+│   └── utils/                         # PDF splitter, image compressor, Excel export
+├── requirements.txt                   # Root Python dependencies for Vercel
+├── vercel.json                        # Unified Vite + Python routing & region config
 ├── package.json
 └── README.md
 ```

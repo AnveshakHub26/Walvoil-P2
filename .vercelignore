@@ -1,0 +1,23 @@
+# Local Python virtualenvs & caches
+backend/.venv/
+backend/venv/
+backend/.cache/
+backend/evaluation/
+backend/samples/
+backend/logs/
+backend/test_*.py
+backend/.env
+backend/.env.*
+
+# Node / Build / VCS artifacts
+node_modules/
+dist/
+dist-ssr/
+.git/
+.pytest_cache/
+.vscode/
+*.log
+scratch*
+test_full_sheet.jpg
+test_phase14.ts
+export_e2e_excel.ts

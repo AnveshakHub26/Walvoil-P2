@@ -20,7 +20,7 @@ Built using FastAPI for the backend, React + Vite + Tailwind for the UI, and Goo
 
 - **Frontend**: React 18, TypeScript, Vite, Tailwind CSS, Lucide icons, xlsx-js-style
 - **Backend**: Python 3.12, FastAPI, OpenCV (layout alignment and deskew), Requests, Pydantic v2
-- **AI Engine**: Google Gemini 3.5 Flash Vision (with 15 RPM sliding-window rate tracking)
+- **AI Engine**: Google Gemini Flash Vision (`gemini-3.6-flash` with multi-model fallback and 15 RPM sliding-window tracking)
 
 ---
 

@@ -19,6 +19,7 @@ import type {
 import { Button } from '../common/Button';
 import { Badge } from '../common/Badge';
 import { ConfirmationModal } from '../common/ConfirmationModal';
+import { ScanQuotaBadge } from '../common/ScanQuotaBadge';
 import { ScanViewer } from '../review/ScanViewer';
 import { ReportTable } from '../review/ReportTable';
 import { ReviewPageTabs } from '../review/ReviewPageTabs';
@@ -236,7 +237,7 @@ export const ReviewStage: React.FC<ReviewStageProps> = ({
       </div>
 
       {/* Empty Sheet Banner */}
-      {isSheetEmpty && (
+      {isSheetEmpty && !activeSheet?.recognitionError && (
         <div className="bg-slate-50 border border-slate-200 rounded p-3 text-xs text-slate-700 flex flex-col sm:flex-row sm:items-center justify-between gap-3 shadow-2xs">
           <div>
             <span className="font-semibold text-slate-900">Sheet Empty: </span>
@@ -244,18 +245,21 @@ export const ReviewStage: React.FC<ReviewStageProps> = ({
               No entries detected yet. Click "Scan Sheet" to extract entries from your photo.
             </span>
           </div>
-          {onReRunRecognition && (
-            <Button
-              variant="walvoil-red"
-              size="sm"
-              icon={<RefreshCw className={`w-3.5 h-3.5 ${isReRecognizing ? 'animate-spin' : ''}`} />}
-              onClick={handleReRun}
-              disabled={isReRecognizing || quotaStatus.remaining === 0}
-              className="shrink-0 shadow-xs"
-            >
-              Scan Sheet
-            </Button>
-          )}
+          <div className="flex items-center gap-2 shrink-0 flex-wrap">
+            <ScanQuotaBadge />
+            {onReRunRecognition && (
+              <Button
+                variant="walvoil-red"
+                size="sm"
+                icon={<RefreshCw className={`w-3.5 h-3.5 ${isReRecognizing ? 'animate-spin' : ''}`} />}
+                onClick={handleReRun}
+                disabled={isReRecognizing || quotaStatus.remaining === 0}
+                className="shrink-0 shadow-xs"
+              >
+                {quotaStatus.remaining === 0 ? `Wait (${quotaStatus.resetSeconds}s)` : 'Scan Sheet'}
+              </Button>
+            )}
+          </div>
         </div>
       )}
 
@@ -268,22 +272,7 @@ export const ReviewStage: React.FC<ReviewStageProps> = ({
             <span className="text-slate-600">{activeSheet.summaryStats?.recognizedCells ?? 0} fields extracted</span>
           </div>
           <div className="flex items-center gap-2 shrink-0 flex-wrap">
-            <span
-              className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full text-[11px] font-semibold border ${
-                quotaStatus.remaining <= 2
-                  ? 'bg-amber-50 text-amber-800 border-amber-200'
-                  : 'bg-emerald-50 text-emerald-700 border-emerald-200'
-              }`}
-            >
-              <span
-                className={`w-1.5 h-1.5 rounded-full ${
-                  quotaStatus.remaining <= 2 ? 'bg-amber-500' : 'bg-emerald-500 animate-pulse'
-                }`}
-              ></span>
-              {quotaStatus.remaining > 0
-                ? `${quotaStatus.remaining} of 15 scans available this min`
-                : `Limit reached (ready in ${quotaStatus.resetSeconds}s)`}
-            </span>
+            <ScanQuotaBadge />
             {onReRunRecognition && (
               <Button
                 variant="outline"
@@ -307,7 +296,8 @@ export const ReviewStage: React.FC<ReviewStageProps> = ({
               <span className="text-amber-900">{activeSheet.recognitionError}</span>
             </div>
           </div>
-          <div className="flex items-center gap-2 shrink-0">
+          <div className="flex items-center gap-2 shrink-0 flex-wrap">
+            <ScanQuotaBadge />
             {onReRunRecognition && (
               <Button
                 variant="walvoil-red"

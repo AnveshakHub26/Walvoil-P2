@@ -922,7 +922,7 @@ def recognize_walvoil_dpr(
     a clear wait message is returned immediately.
     """
     from app.services.gemini_service import gemini_service
-    if not gemini_service.api_key:
+    if not gemini_service._resolve_api_key():
         raise RuntimeError("Gemini API key is not configured. Please supply a valid GEMINI_API_KEY.")
 
     logger.info("Executing Gemini Vision AI recognition on %s", filename)

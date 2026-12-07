@@ -1,7 +1,9 @@
 """Gemini Vision AI Handwriting Recognition Service for Walvoil DPR Sheets.
 
-Uses Google Gemini 3.8 Flash REST API for instant, highly accurate table transcription:
-- 99% accuracy on cursive operator names (e.g. 'Jogannatha G.N.', 'Kashinatha / Thippanna')
+Uses Google Gemini Flash Vision REST API (`gemini-3.6-flash` primary with
+automatic fallback to `gemini-3.5-flash-lite`, `gemini-flash-lite-latest`, and
+`gemini-3-flash-preview`) for structured DPR table transcription:
+- High accuracy on cursive operator names (e.g. 'Jogannatha G.N.', 'Kashinatha / Thippanna')
 - Extracts alphanumeric part numbers, PWH batches, and orders without confusion
 - Reads freehand production remarks ('Assy Completed', 'No Load')
 - Merges with Phase 11 layout bounding boxes for interactive scan highlighting
@@ -15,7 +17,6 @@ import time
 from typing import Any, Dict, List, Optional, Tuple
 
 import cv2
-import numpy as np
 import requests
 
 from app.schemas.recognition import (
@@ -24,6 +25,7 @@ from app.schemas.recognition import (
     RecognitionSummary,
     RecognizedField,
 )
+from app.services.image_preprocessing import decode_image_with_exif
 from app.services.layout_detection import detect_walvoil_dpr_layout
 
 logger = logging.getLogger("walvoil.gemini")
@@ -76,14 +78,60 @@ def check_and_record_rate_limit() -> Tuple[int, int]:
     return count, remaining
 
 
+def _mask_secret(text: str, secret: str) -> str:
+    """Remove any occurrence of the API key from log or error messages."""
+    if secret and secret in text:
+        return text.replace(secret, "***")
+    return text
+
+
+def _extract_gemini_json(res_json: Dict[str, Any]) -> Dict[str, Any]:
+    """Extract and parse structured JSON from a Gemini generateContent response."""
+    candidates = res_json.get("candidates") or []
+    if not candidates:
+        block_reason = res_json.get("promptFeedback", {}).get("blockReason")
+        raise ValueError(f"Empty Gemini candidates (blockReason={block_reason or 'none'})")
+
+    parts = candidates[0].get("content", {}).get("parts") or []
+    # Prefer the final non-thought text part produced by Gemini 3.x models
+    text_parts = [p.get("text", "") for p in parts if isinstance(p, dict) and not p.get("thought") and p.get("text")]
+    if not text_parts:
+        text_parts = [p.get("text", "") for p in parts if isinstance(p, dict) and p.get("text")]
+    if not text_parts:
+        finish_reason = candidates[0].get("finishReason")
+        raise ValueError(f"No text content in Gemini response (finishReason={finish_reason or 'unknown'})")
+
+    raw_text = text_parts[-1].strip()
+    if raw_text.startswith("```"):
+        lines = raw_text.splitlines()
+        if lines and lines[0].startswith("```"):
+            lines = lines[1:]
+        if lines and lines[-1].strip() == "```":
+            lines = lines[:-1]
+        raw_text = "\n".join(lines).strip()
+
+    parsed = json.loads(raw_text)
+    if not isinstance(parsed, dict):
+        raise ValueError("Gemini JSON root is not an object")
+    return parsed
+
+
 class GeminiRecognitionService:
     """High-accuracy Vision AI extraction for Walvoil DPR sheets via direct HTTPS REST."""
 
     def __init__(self, api_key: Optional[str] = None):
-        self.api_key = api_key or GEMINI_API_KEY
+        self.api_key = (api_key or GEMINI_API_KEY).strip().strip('"').strip("'")
+
+    def _resolve_api_key(self) -> str:
+        raw = self.api_key or os.environ.get("GEMINI_API_KEY", "") or GEMINI_API_KEY
+        return raw.strip().strip('"').strip("'")
 
     def recognize_dpr(self, image_bytes: bytes, filename: str) -> DPRRecognitionResponse:
         start_time = time.perf_counter()
+
+        active_key = self._resolve_api_key()
+        if not active_key:
+            raise RuntimeError("Gemini API key is not configured. Please set GEMINI_API_KEY in backend environment variables.")
 
         # Check local sliding-window rate limit first
         rpm_count, rpm_remaining = check_and_record_rate_limit()
@@ -97,9 +145,13 @@ class GeminiRecognitionService:
             return_warped=True,
         )
 
-        # 2. Resize image for fast REST transmission
-        nparr = np.frombuffer(image_bytes, np.uint8)
-        img_bgr = cv2.imdecode(nparr, cv2.IMREAD_COLOR)
+        # 2. Decode with EXIF orientation and resize image for fast REST transmission
+        try:
+            img_bgr, _, _ = decode_image_with_exif(image_bytes)
+        except Exception as exc:
+            raise ValueError(f"Unable to decode image file '{filename}': {exc}") from exc
+        if img_bgr is None:
+            raise ValueError(f"Unable to decode image file '{filename}'.")
         h, w = img_bgr.shape[:2]
         if max(h, w) > 1200:
             scale = 1200.0 / max(h, w)
@@ -159,49 +211,123 @@ Strict Rules:
             "generationConfig": {"responseMimeType": "application/json"}
         }
 
-        # Models with active free quota and fast multimodal vision (flash-lite gives ~2.5s response)
-        models = ["gemini-3.5-flash-lite", "gemini-3.5-flash"]
-        active_model_used = "gemini-3.5-flash-lite"
+        # Active multimodal Flash models ordered by speed, accuracy, and availability
+        models = [
+            "gemini-3.6-flash",
+            "gemini-3.5-flash-lite",
+            "gemini-flash-lite-latest",
+            "gemini-3-flash-preview",
+        ]
+        # Only models verified to accept thinkingBudget=0 use it for faster ~8s responses
+        model_gen_configs: Dict[str, Dict[str, Any]] = {
+            "gemini-3.6-flash": {
+                "responseMimeType": "application/json",
+                "thinkingConfig": {"thinkingBudget": 0},
+            },
+        }
+        active_model_used = models[0]
         data: Dict[str, Any] = {}
         success = False
-        any_429 = False
+        rate_limited_models: set = set()
+        transient_models: List[str] = []
+        auth_error: Optional[str] = None
+        last_error: str = "Unknown error"
 
-        for model_name in models:
-            url = f"https://generativelanguage.googleapis.com/v1beta/models/{model_name}:generateContent?key={self.api_key}"
-            for attempt in range(2):
+        def _try_model(model_name: str, is_retry: bool = False) -> bool:
+            nonlocal active_model_used, data, auth_error, last_error
+            url = f"https://generativelanguage.googleapis.com/v1beta/models/{model_name}:generateContent?key={active_key}"
+            model_payload = {
+                **payload,
+                "generationConfig": model_gen_configs.get(model_name, payload["generationConfig"]),
+            }
+            try:
+                # Use a fresh connection per call to avoid stale TLS keep-alive EOF errors
+                resp = requests.post(url, json=model_payload, timeout=22)
+                if resp.status_code == 200:
+                    res_json = resp.json()
+                    data = _extract_gemini_json(res_json)
+                    active_model_used = model_name
+                    logger.info("Successfully transcribed with Gemini model: %s", model_name)
+                    return True
+
+                err_msg = ""
                 try:
-                    resp = requests.post(url, json=payload, timeout=25)
-                    if resp.status_code == 200:
-                        res_json = resp.json()
-                        text_content = res_json["candidates"][0]["content"]["parts"][0]["text"]
-                        data = json.loads(text_content)
-                        active_model_used = model_name
-                        success = True
-                        logger.info("Successfully transcribed with Gemini model: %s", model_name)
-                        break
-                    elif resp.status_code in (503, 429):
-                        if resp.status_code == 429:
-                            any_429 = True
-                        logger.warning("Gemini model %s busy or quota reached (%d), trying next...", model_name, resp.status_code)
-                        time.sleep(0.5)
-                        continue
-                    else:
-                        logger.warning("Gemini %s returned status %d", model_name, resp.status_code)
-                        break
-                except Exception as exc:
-                    logger.warning("Gemini request exception on %s: %s", model_name, exc)
-                    time.sleep(0.5)
-            if success:
+                    err_msg = str(resp.json().get("error", {}).get("message", ""))
+                except Exception:
+                    err_msg = resp.text[:200]
+                err_msg = _mask_secret(err_msg.strip(), active_key)
+
+                is_key_error = resp.status_code in (401, 403) or (
+                    resp.status_code == 400 and "api key" in err_msg.lower()
+                )
+                if is_key_error:
+                    auth_error = (
+                        f"Gemini API authentication/key error (HTTP {resp.status_code}): "
+                        f"{err_msg or 'Invalid or restricted API key'}"
+                    )
+                    logger.error("Gemini %s failed with HTTP %d: %s", model_name, resp.status_code, err_msg)
+                elif resp.status_code == 429:
+                    rate_limited_models.add(model_name)
+                    last_error = f"HTTP 429 on {model_name}: {err_msg or 'Quota exceeded'}"
+                    logger.warning("Gemini model %s quota reached (429), trying next model...", model_name)
+                elif resp.status_code == 503:
+                    if model_name not in transient_models:
+                        transient_models.append(model_name)
+                    last_error = f"HTTP 503 on {model_name}: {err_msg or 'Service temporarily busy'}"
+                    logger.warning("Gemini model %s busy (503), trying next model...", model_name)
+                else:
+                    last_error = f"HTTP {resp.status_code} on {model_name}: {err_msg or 'Unexpected response'}"
+                    logger.warning("Gemini %s returned status %d: %s", model_name, resp.status_code, err_msg)
+            except (requests.exceptions.SSLError, requests.exceptions.ConnectionError) as exc:
+                safe_exc = _mask_secret(str(exc), active_key)
+                last_error = f"{type(exc).__name__} on {model_name}: {safe_exc}"
+                logger.warning("Gemini connection/TLS glitch on %s: %s", model_name, safe_exc)
+                if not is_retry:
+                    time.sleep(0.3)
+                    return _try_model(model_name, is_retry=True)
+                if model_name not in transient_models:
+                    transient_models.append(model_name)
+            except requests.exceptions.Timeout:
+                if model_name not in transient_models:
+                    transient_models.append(model_name)
+                last_error = f"Request timed out after 22s on {model_name}"
+                logger.warning("Gemini request timed out on %s", model_name)
+            except Exception as exc:
+                if model_name not in transient_models:
+                    transient_models.append(model_name)
+                safe_exc = _mask_secret(str(exc), active_key)
+                last_error = f"{type(exc).__name__} on {model_name}: {safe_exc}"
+                logger.warning("Gemini request exception on %s: %s", model_name, safe_exc)
+            return False
+
+        # Pass 1: Move across available models immediately on any failure
+        for model_name in models:
+            if _try_model(model_name):
+                success = True
+                break
+            if auth_error:
                 break
 
+        # Pass 2: One brief retry only on models that hit a transient 503/network glitch
+        if not success and not auth_error and transient_models:
+            time.sleep(1.5)
+            for model_name in transient_models[:2]:
+                if _try_model(model_name, is_retry=True):
+                    success = True
+                    break
+                if auth_error:
+                    break
+
+        if auth_error:
+            raise RuntimeError(auth_error)
+
         if not success or not data:
-            if any_429:
+            if len(rate_limited_models) == len(models):
                 raise GeminiRateLimitException(
-                    "Model rate limit reached (15 requests/minute). Please try again after 1 minute. "
-                    "(Google AI Free Tier allows 15 scans per minute).",
+                    "Model rate limit or quota reached across Gemini Flash models. Please try again after 1 minute.",
                     retry_after_seconds=60,
                 )
-            raise RuntimeError("Gemini Vision transcription failed. Please check network connection and try again.")
+            raise RuntimeError(f"Gemini Vision transcription failed ({last_error}). Please try again.")
 
         raw_hdr = data.get("header", {})
         # Safety normalization: ensure a date is never mistakenly placed in operator_name
@@ -264,7 +390,7 @@ Strict Rules:
                 subField=region.sub_field,
                 rawText=cleaned,
                 cleanedText=cleaned,
-                modelUsed="gemini-3.8-flash",
+                modelUsed=active_model_used,
                 confidence=0.99 if cleaned else None,
                 status=status,
                 needsReview=False,

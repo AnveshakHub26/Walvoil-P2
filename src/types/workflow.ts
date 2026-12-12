@@ -25,3 +25,21 @@ export interface ReportSummaryInfo {
   activeBatch?: string;
   totalPages: number;
 }
+
+export type ScanItemStatus = 'queued' | 'scanning' | 'waiting' | 'done' | 'failed';
+
+export interface ScanProgressItem {
+  sheetIndex: number;
+  fileName: string;
+  status: ScanItemStatus;
+  statusDetail?: string;
+}
+
+export interface ScanProgressState {
+  currentSheet: number;
+  totalSheets: number;
+  completedSheets: number;
+  percent: number;
+  message: string;
+  items: ScanProgressItem[];
+}

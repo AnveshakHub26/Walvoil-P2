@@ -1,5 +1,10 @@
 import { useState, useRef, useEffect } from 'react';
-import type { WorkflowStep, UploadedReportImage } from './types/workflow';
+import type {
+  WorkflowStep,
+  UploadedReportImage,
+  ScanProgressState,
+  ScanProgressItem,
+} from './types/workflow';
 import type {
   ReportSheetData,
   ReportRowData,
@@ -24,7 +29,7 @@ export function App() {
 
   // Recognition progress states
   const [isRecognizing, setIsRecognizing] = useState<boolean>(false);
-  const [recognitionProgressText, setRecognitionProgressText] = useState<string>('');
+  const [scanProgress, setScanProgress] = useState<ScanProgressState | null>(null);
 
   // Keep a ref to uploadedFiles to safely revoke object URLs on app unmount
   const uploadedFilesRef = useRef<UploadedReportImage[]>(uploadedFiles);
@@ -117,12 +122,43 @@ export function App() {
 
   // Run recognition for all uploaded files when continuing from Upload to Review
   const handleProceedToReview = async () => {
-    if (uploadedFiles.length === 0) return;
+    if (uploadedFiles.length === 0 || isRecognizing) return;
 
     setIsRecognizing(true);
+    const totalSheets = uploadedFiles.length;
     const updatedReports: Record<number, ReportSheetData> = { ...reportsData };
 
-    for (let i = 0; i < uploadedFiles.length; i++) {
+    const items: ScanProgressItem[] = uploadedFiles.map((fileItem, idx) => {
+      const sheetIndex = idx + 1;
+      const existing = updatedReports[sheetIndex];
+      const alreadyDone =
+        existing?.recognitionStatus === 'success' && existing?.fileId === fileItem.id;
+      return {
+        sheetIndex,
+        fileName: fileItem.name,
+        status: alreadyDone ? 'done' : 'queued',
+        statusDetail: alreadyDone ? 'Already scanned' : 'Queued',
+      };
+    });
+
+    let completedCount = items.filter((it) => it.status === 'done').length;
+
+    const pushProgress = (currentSheet: number, message: string, activeFraction = 0) => {
+      const overallPct = Math.min(
+        100,
+        Math.max(0, Math.round(((completedCount + activeFraction) / totalSheets) * 100))
+      );
+      setScanProgress({
+        currentSheet,
+        totalSheets,
+        completedSheets: completedCount,
+        percent: overallPct,
+        message,
+        items: items.map((it) => ({ ...it })),
+      });
+    };
+
+    for (let i = 0; i < totalSheets; i++) {
       const fileItem = uploadedFiles[i];
       const sheetIndex = i + 1;
       const currentSheet = updatedReports[sheetIndex];
@@ -136,16 +172,48 @@ export function App() {
       const quota = getScanQuotaStatus();
       if (quota.remaining === 0) {
         for (let s = quota.resetSeconds; s > 0; s--) {
-          setRecognitionProgressText(
-            `Model rate limit reached (15/min). Waiting ${s}s to scan Report ${sheetIndex} of ${uploadedFiles.length}...`
+          items[i] = {
+            ...items[i],
+            status: 'waiting',
+            statusDetail: `Paused (${s}s rate limit cooldown)`,
+          };
+          pushProgress(
+            sheetIndex,
+            `Rate limit reached (15 scans/min) — waiting ${s}s before Report ${sheetIndex} of ${totalSheets}`,
+            0
           );
           await new Promise((resolve) => setTimeout(resolve, 1000));
         }
       }
 
-      setRecognitionProgressText(
-        `Analyzing Report ${sheetIndex} of ${uploadedFiles.length}: "${fileItem.name}"...`
+      const scanStart = Date.now();
+      items[i] = {
+        ...items[i],
+        status: 'scanning',
+        statusDetail: '10% — Scanning sheet...',
+      };
+      pushProgress(
+        sheetIndex,
+        `Report ${sheetIndex} of ${totalSheets} is being scanned — "${fileItem.name}"`,
+        0.1
       );
+
+      // Ease active sheet progress from 10% up to 88% of its slice while backend responds
+      const progressTimer = window.setInterval(() => {
+        const elapsed = Date.now() - scanStart;
+        const sheetFraction = Math.min(0.88, 0.1 + 0.78 * (1 - Math.exp(-elapsed / 6500)));
+        const sheetPct = Math.round(sheetFraction * 100);
+        items[i] = {
+          ...items[i],
+          status: 'scanning',
+          statusDetail: `${sheetPct}% — Reading entries...`,
+        };
+        pushProgress(
+          sheetIndex,
+          `Report ${sheetIndex} of ${totalSheets} is being scanned — "${fileItem.name}"`,
+          sheetFraction
+        );
+      }, 450);
 
       try {
         const recognitionRes = await recognizeReportScan(fileItem.file);
@@ -159,23 +227,47 @@ export function App() {
           recognitionStatus: 'success',
           recognitionError: undefined,
         };
+        completedCount += 1;
+        items[i] = {
+          ...items[i],
+          status: 'done',
+          statusDetail: `${convertedSheet.summaryStats?.recognizedCells ?? 0} fields extracted`,
+        };
       } catch (err: unknown) {
         const errorMessage =
           err instanceof Error
             ? err.message
-            : 'Could not contact Walvoil backend recognition service.';
-        const fallbackSheet = currentSheet || createEmptyReportSheet(sheetIndex, fileItem.name, fileItem.id);
+            : 'Could not reach the scanning service.';
+        const fallbackSheet =
+          currentSheet || createEmptyReportSheet(sheetIndex, fileItem.name, fileItem.id);
         updatedReports[sheetIndex] = {
           ...fallbackSheet,
           recognitionStatus: 'failed',
           recognitionError: errorMessage,
         };
+        completedCount += 1;
+        items[i] = {
+          ...items[i],
+          status: 'failed',
+          statusDetail: 'Scan failed (you can retry on Review)',
+        };
+      } finally {
+        window.clearInterval(progressTimer);
       }
+
+      pushProgress(
+        sheetIndex,
+        sheetIndex < totalSheets
+          ? `Completed Report ${sheetIndex} of ${totalSheets} — moving to next report...`
+          : `All ${totalSheets} ${totalSheets === 1 ? 'report' : 'reports'} scanned (100% done)`,
+        0
+      );
     }
 
+    await new Promise((resolve) => setTimeout(resolve, 250));
     setReportsData(updatedReports);
     setIsRecognizing(false);
-    setRecognitionProgressText('');
+    setScanProgress(null);
     setDataVersion((v) => v + 1);
     setCurrentStep('review');
   };
@@ -672,7 +764,7 @@ export function App() {
             onClearFiles={handleClearFiles}
             onContinue={handleProceedToReview}
             isRecognizing={isRecognizing}
-            recognitionProgressText={recognitionProgressText}
+            scanProgress={scanProgress}
           />
         )}
 

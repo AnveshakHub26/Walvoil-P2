@@ -8,8 +8,10 @@ import {
   Eye,
   Plus,
   ArrowRight,
+  CheckCircle2,
+  Clock,
 } from 'lucide-react';
-import type { UploadedReportImage } from '../../types/workflow';
+import type { UploadedReportImage, ScanProgressState } from '../../types/workflow';
 import { Card } from '../common/Card';
 import { Button } from '../common/Button';
 import { Badge } from '../common/Badge';
@@ -24,7 +26,7 @@ interface UploadStageProps {
   onClearFiles: () => void;
   onContinue: () => void;
   isRecognizing?: boolean;
-  recognitionProgressText?: string;
+  scanProgress?: ScanProgressState | null;
 }
 
 const MAX_FILE_SIZE = 50 * 1024 * 1024; // 50 MB
@@ -59,7 +61,7 @@ export const UploadStage: React.FC<UploadStageProps> = ({
   onClearFiles,
   onContinue,
   isRecognizing = false,
-  recognitionProgressText = '',
+  scanProgress = null,
 }) => {
   const [isDragging, setIsDragging] = useState(false);
   const [validationErrors, setValidationErrors] = useState<string[]>([]);
@@ -67,6 +69,7 @@ export const UploadStage: React.FC<UploadStageProps> = ({
   const [imageErrors, setImageErrors] = useState<Record<string, boolean>>({});
   const [isProcessingPdf, setIsProcessingPdf] = useState(false);
   const [pdfStatusText, setPdfStatusText] = useState('');
+  const [pdfProgressPercent, setPdfProgressPercent] = useState(0);
 
   // Confirmation modal states
   const [isConfirmClearAllOpen, setIsConfirmClearAllOpen] = useState(false);
@@ -118,9 +121,11 @@ export const UploadStage: React.FC<UploadStageProps> = ({
       if (isPdf) {
         try {
           setIsProcessingPdf(true);
-          setPdfStatusText(`Reading PDF document "${file.name}"...`);
+          setPdfProgressPercent(5);
+          setPdfStatusText(`Reading PDF "${file.name}"...`);
           const pageFiles = await extractPagesFromPdf(file, (curr, total) => {
-            setPdfStatusText(`Extracting page ${curr} of ${total} from "${file.name}"...`);
+            setPdfProgressPercent(Math.round((curr / Math.max(1, total)) * 100));
+            setPdfStatusText(`Preparing Page ${curr} of ${total} from "${file.name}"`);
           });
 
           if (pageFiles.length === 0) {
@@ -151,6 +156,7 @@ export const UploadStage: React.FC<UploadStageProps> = ({
         } finally {
           setIsProcessingPdf(false);
           setPdfStatusText('');
+          setPdfProgressPercent(0);
         }
       } else {
         // Standard Image File Handling
@@ -306,39 +312,125 @@ export const UploadStage: React.FC<UploadStageProps> = ({
             onClick={onContinue}
             title={
               isRecognizing
-                ? 'Running handwriting recognition...'
+                ? 'Scanning uploaded report sheets...'
                 : totalPages === 0
                 ? 'Select at least one report image to proceed'
                 : 'Proceed to Review & Confirm'
             }
           >
-            {isRecognizing ? 'Running Recognition...' : 'Continue to Review'}
+            {isRecognizing ? 'Scanning Reports...' : 'Continue to Review'}
           </Button>
         </div>
       </div>
 
-      {/* Recognition Progress Banner */}
-      {isRecognizing && (
-        <div className="bg-blue-50/90 border border-blue-200 rounded p-4 text-xs text-blue-900 flex items-center gap-3 shadow-2xs animate-pulse">
-          <div className="w-5 h-5 border-2 border-blue-600 border-t-transparent rounded-full animate-spin shrink-0" />
-          <div>
-            <span className="font-semibold text-blue-950">
-              Walvoil DPR Recognition Pipeline Active:{' '}
-            </span>
-            <span className="text-blue-800">
-              {recognitionProgressText || 'Analyzing document structure & recognizing handwriting...'}
-            </span>
+      {/* Sequential Report Scan Progress Card */}
+      {isRecognizing && scanProgress && (
+        <div
+          className="bg-white border border-slate-200 rounded p-4 shadow-2xs space-y-3"
+          role="status"
+          aria-live="polite"
+        >
+          <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
+            <div className="flex items-center gap-2.5 min-w-0">
+              <div className="w-4 h-4 border-2 border-[#0f2a4a] border-t-transparent rounded-full animate-spin shrink-0" />
+              <div className="min-w-0">
+                <p className="text-xs font-semibold text-slate-900 truncate">
+                  {scanProgress.message}
+                </p>
+                <p className="text-[11px] text-slate-500 mt-0.5">
+                  {scanProgress.completedSheets} of {scanProgress.totalSheets}{' '}
+                  {scanProgress.totalSheets === 1 ? 'report' : 'reports'} completed
+                </p>
+              </div>
+            </div>
+            <div className="text-right shrink-0">
+              <span className="inline-flex items-center px-2.5 py-0.5 rounded bg-slate-100 border border-slate-200 text-xs font-semibold text-[#0f2a4a] tabular-nums">
+                {scanProgress.percent}% done
+              </span>
+            </div>
+          </div>
+
+          {/* Progress Bar */}
+          <div className="w-full h-2 bg-slate-100 rounded-full overflow-hidden border border-slate-200/70">
+            <div
+              className="h-full bg-[#0f2a4a] transition-all duration-300 ease-out"
+              style={{ width: `${scanProgress.percent}%` }}
+            />
+          </div>
+
+          {/* Ordered Per-Report Queue Status */}
+          <div className="border border-slate-200 rounded divide-y divide-slate-100 max-h-52 overflow-y-auto bg-slate-50/40">
+            {scanProgress.items.map((item) => {
+              const isActive = item.status === 'scanning' || item.status === 'waiting';
+              return (
+                <div
+                  key={item.sheetIndex}
+                  className={`px-3 py-2 flex items-center justify-between gap-3 text-xs ${
+                    isActive ? 'bg-blue-50/60' : 'bg-white'
+                  }`}
+                >
+                  <div className="flex items-center gap-2 min-w-0">
+                    {item.status === 'done' ? (
+                      <CheckCircle2 className="w-3.5 h-3.5 text-emerald-600 shrink-0" />
+                    ) : item.status === 'failed' ? (
+                      <AlertCircle className="w-3.5 h-3.5 text-amber-600 shrink-0" />
+                    ) : item.status === 'scanning' ? (
+                      <div className="w-3.5 h-3.5 border-2 border-[#0f2a4a] border-t-transparent rounded-full animate-spin shrink-0" />
+                    ) : item.status === 'waiting' ? (
+                      <Clock className="w-3.5 h-3.5 text-amber-600 shrink-0" />
+                    ) : (
+                      <span className="w-3.5 h-3.5 rounded-full border border-slate-300 bg-slate-100 shrink-0" />
+                    )}
+                    <span className="font-semibold text-slate-800 shrink-0">
+                      Report {item.sheetIndex}
+                    </span>
+                    <span className="text-slate-400">•</span>
+                    <span className="text-slate-600 truncate" title={item.fileName}>
+                      {item.fileName}
+                    </span>
+                  </div>
+
+                  <span
+                    className={`text-[11px] font-medium shrink-0 tabular-nums ${
+                      item.status === 'done'
+                        ? 'text-emerald-700'
+                        : item.status === 'failed'
+                        ? 'text-amber-700'
+                        : item.status === 'scanning'
+                        ? 'text-[#0f2a4a] font-semibold'
+                        : item.status === 'waiting'
+                        ? 'text-amber-700'
+                        : 'text-slate-400'
+                    }`}
+                  >
+                    {item.status === 'done'
+                      ? `Done${item.statusDetail ? ` (${item.statusDetail})` : ''}`
+                      : item.statusDetail || 'Queued'}
+                  </span>
+                </div>
+              );
+            })}
           </div>
         </div>
       )}
 
-      {/* PDF Splitting Progress Banner */}
+      {/* PDF Splitting Progress Card */}
       {isProcessingPdf && (
-        <div className="bg-slate-50 border border-slate-300 rounded p-4 text-xs text-slate-800 flex items-center gap-3 shadow-2xs">
-          <div className="w-5 h-5 border-2 border-[#0f2a4a] border-t-transparent rounded-full animate-spin shrink-0" />
-          <div>
-            <span className="font-semibold text-slate-950">Splitting Multi-Page PDF: </span>
-            <span className="text-slate-700">{pdfStatusText}</span>
+        <div className="bg-white border border-slate-200 rounded p-4 shadow-2xs space-y-2.5">
+          <div className="flex items-center justify-between gap-3 text-xs">
+            <div className="flex items-center gap-2.5 min-w-0">
+              <div className="w-4 h-4 border-2 border-[#0f2a4a] border-t-transparent rounded-full animate-spin shrink-0" />
+              <span className="font-semibold text-slate-900 truncate">{pdfStatusText}</span>
+            </div>
+            <span className="inline-flex items-center px-2 py-0.5 rounded bg-slate-100 border border-slate-200 text-xs font-semibold text-[#0f2a4a] tabular-nums shrink-0">
+              {pdfProgressPercent}% done
+            </span>
+          </div>
+          <div className="w-full h-1.5 bg-slate-100 rounded-full overflow-hidden border border-slate-200/70">
+            <div
+              className="h-full bg-[#0f2a4a] transition-all duration-200 ease-out"
+              style={{ width: `${pdfProgressPercent}%` }}
+            />
           </div>
         </div>
       )}
@@ -394,6 +486,7 @@ export const UploadStage: React.FC<UploadStageProps> = ({
                   variant="outline"
                   size="sm"
                   icon={<Plus className="w-3.5 h-3.5" />}
+                  disabled={isRecognizing}
                   onClick={() => fileInputRef.current?.click()}
                 >
                   Add More Files
@@ -406,20 +499,25 @@ export const UploadStage: React.FC<UploadStageProps> = ({
               onDragOver={handleDragOver}
               onDragLeave={handleDragLeave}
               onDrop={handleDrop}
-              onClick={() => fileInputRef.current?.click()}
+              onClick={() => {
+                if (!isRecognizing) fileInputRef.current?.click();
+              }}
               onKeyDown={(e) => {
-                if (e.key === 'Enter' || e.key === ' ') {
+                if (!isRecognizing && (e.key === 'Enter' || e.key === ' ')) {
                   e.preventDefault();
                   fileInputRef.current?.click();
                 }
               }}
-              tabIndex={0}
+              tabIndex={isRecognizing ? -1 : 0}
               role="button"
               aria-label="Drag and drop area. Click to browse files"
-              className={`border-2 border-dashed rounded p-8 text-center transition-all cursor-pointer select-none focus:outline-none focus:ring-2 focus:ring-[#0f2a4a]/30 ${
-                isDragging
-                  ? 'border-[#0f2a4a] bg-blue-50/50 scale-[0.99]'
-                  : 'border-slate-300 bg-slate-50/50 hover:border-slate-400 hover:bg-slate-50'
+              aria-disabled={isRecognizing}
+              className={`border-2 border-dashed rounded p-8 text-center transition-all select-none focus:outline-none focus:ring-2 focus:ring-[#0f2a4a]/30 ${
+                isRecognizing
+                  ? 'border-slate-200 bg-slate-50/40 opacity-60 cursor-not-allowed'
+                  : isDragging
+                  ? 'border-[#0f2a4a] bg-blue-50/50 scale-[0.99] cursor-pointer'
+                  : 'border-slate-300 bg-slate-50/50 hover:border-slate-400 hover:bg-slate-50 cursor-pointer'
               }`}
             >
               <div
@@ -471,6 +569,7 @@ export const UploadStage: React.FC<UploadStageProps> = ({
                   variant="danger"
                   size="sm"
                   icon={<Trash2 className="w-3.5 h-3.5" />}
+                  disabled={isRecognizing}
                   onClick={() => setIsConfirmClearAllOpen(true)}
                   title="Remove all uploaded report images"
                 >
@@ -481,11 +580,16 @@ export const UploadStage: React.FC<UploadStageProps> = ({
               <div className="grid grid-cols-1 sm:grid-cols-2 md:grid-cols-3 gap-4">
                 {uploadedFiles.map((item, index) => {
                   const hasError = imageErrors[item.id];
+                  const scanItem = scanProgress?.items.find((s) => s.sheetIndex === index + 1);
 
                   return (
                     <div
                       key={item.id}
-                      className="border border-slate-200 rounded bg-white overflow-hidden shadow-2xs hover:border-slate-300 transition-colors flex flex-col"
+                      className={`border rounded bg-white overflow-hidden shadow-2xs transition-colors flex flex-col ${
+                        scanItem?.status === 'scanning'
+                          ? 'border-[#0f2a4a] ring-1 ring-[#0f2a4a]/20'
+                          : 'border-slate-200 hover:border-slate-300'
+                      }`}
                     >
                       {/* Thumbnail Image Box */}
                       <div className="relative h-44 bg-slate-100 flex items-center justify-center overflow-hidden border-b border-slate-200 group">
@@ -515,6 +619,35 @@ export const UploadStage: React.FC<UploadStageProps> = ({
                             Page {index + 1}
                           </span>
                         </div>
+
+                        {/* Top Right Live Scan Badge */}
+                        {scanItem && (
+                          <div className="absolute top-2 right-2 pointer-events-none">
+                            <span
+                              className={`inline-flex items-center text-[10px] font-semibold px-2 py-0.5 rounded shadow-xs ${
+                                scanItem.status === 'done'
+                                  ? 'bg-emerald-600 text-white'
+                                  : scanItem.status === 'failed'
+                                  ? 'bg-amber-600 text-white'
+                                  : scanItem.status === 'scanning'
+                                  ? 'bg-[#ba1c24] text-white'
+                                  : scanItem.status === 'waiting'
+                                  ? 'bg-amber-100 text-amber-900 border border-amber-300'
+                                  : 'bg-white/90 text-slate-600 border border-slate-300'
+                              }`}
+                            >
+                              {scanItem.status === 'done'
+                                ? 'Done'
+                                : scanItem.status === 'failed'
+                                ? 'Failed'
+                                : scanItem.status === 'scanning'
+                                ? 'Scanning...'
+                                : scanItem.status === 'waiting'
+                                ? 'Waiting'
+                                : 'Queued'}
+                            </span>
+                          </div>
+                        )}
 
                         {/* Hover Overlay with Inspect Action */}
                         {!hasError && (
@@ -565,8 +698,13 @@ export const UploadStage: React.FC<UploadStageProps> = ({
 
                           <button
                             type="button"
+                            disabled={isRecognizing}
                             onClick={() => setFilePendingRemoval(item)}
-                            className="text-[11px] text-red-600 hover:text-red-800 font-medium inline-flex items-center gap-1 p-1 hover:bg-red-50 rounded transition-colors cursor-pointer"
+                            className={`text-[11px] font-medium inline-flex items-center gap-1 p-1 rounded transition-colors ${
+                              isRecognizing
+                                ? 'text-slate-300 cursor-not-allowed'
+                                : 'text-red-600 hover:text-red-800 hover:bg-red-50 cursor-pointer'
+                            }`}
                             title={`Remove ${item.name}`}
                             aria-label={`Remove ${item.name}`}
                           >

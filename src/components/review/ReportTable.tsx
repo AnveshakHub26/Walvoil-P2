@@ -51,6 +51,33 @@ export const ReportTable: React.FC<ReportTableProps> = ({
   let liveConfirmed = 0;
   let liveCorrected = 0;
 
+  const isScanFailed = sheetData.recognitionStatus === 'failed';
+  const hasAnyEntry =
+    Boolean(
+      headers.date ||
+        headers.operatorName ||
+        headers.shift ||
+        headers.bench ||
+        headers.workedHours
+    ) ||
+    rows.some((r) =>
+      Boolean(
+        r.pwh ||
+          r.ordNo ||
+          r.batchAndOrder ||
+          r.family ||
+          r.partNumber ||
+          r.timeStart ||
+          r.timeEnd ||
+          r.qty ||
+          r.remarks ||
+          r.idleCode ||
+          r.idleFrom ||
+          r.idleTo ||
+          r.totalTime
+      )
+    );
+
   // Header counters
   if (headers.metadata) {
     Object.values(headers.metadata).forEach((m) => {
@@ -154,10 +181,19 @@ export const ReportTable: React.FC<ReportTableProps> = ({
 
         {/* Live Status Indicators & Bulk Confirmation Action */}
         <div className="flex items-center gap-2.5 text-xs">
-          {liveNeedsReview > 0 ? (
+          {isScanFailed ? (
+            <span className="inline-flex items-center gap-1.5 text-red-900 bg-red-50 px-2.5 py-1 rounded border border-red-300 text-[11px] font-semibold">
+              <AlertCircle className="w-3.5 h-3.5 text-red-600" />
+              Scan failed — table empty
+            </span>
+          ) : liveNeedsReview > 0 ? (
             <span className="inline-flex items-center gap-1.5 text-emerald-900 bg-emerald-50 px-2.5 py-1 rounded border border-emerald-300 text-[11px] font-semibold">
               <CheckCircle2 className="w-3.5 h-3.5 text-emerald-600" />
               {liveNeedsReview} fields transcribed
+            </span>
+          ) : !hasAnyEntry && liveCorrected === 0 && liveConfirmed === 0 ? (
+            <span className="inline-flex items-center gap-1.5 text-slate-700 bg-slate-100 px-2.5 py-1 rounded border border-slate-300 text-[11px] font-medium">
+              No entries extracted
             </span>
           ) : (
             <span className="inline-flex items-center gap-1.5 text-emerald-900 bg-emerald-50 px-2.5 py-1 rounded border border-emerald-300 text-[11px] font-semibold">

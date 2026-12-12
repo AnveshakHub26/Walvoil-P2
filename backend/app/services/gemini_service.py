@@ -1,8 +1,8 @@
 """Gemini Vision AI Handwriting Recognition Service for Walvoil DPR Sheets.
 
-Uses Google Gemini Flash Vision REST API (`gemini-3.6-flash` primary with
-automatic fallback to `gemini-3.5-flash-lite`, `gemini-flash-lite-latest`, and
-`gemini-3-flash-preview`) for structured DPR table transcription:
+Uses Google Gemini Flash-Lite primary (`gemini-3.5-flash-lite`, `gemini-3.1-flash-lite`,
+`gemini-flash-lite-latest`) with automatic backup to `gemini-3.6-flash` and
+`gemini-3-flash-preview` for structured DPR table transcription:
 - High accuracy on cursive operator names (e.g. 'Jogannatha G.N.', 'Kashinatha / Thippanna')
 - Extracts alphanumeric part numbers, PWH batches, and orders without confusion
 - Reads freehand production remarks ('Assy Completed', 'No Load')
@@ -55,6 +55,14 @@ class GeminiRateLimitException(Exception):
         self.retry_after_seconds = retry_after_seconds
         self.current_rpm = current_rpm
         self.max_rpm = MAX_RPM
+
+
+class GeminiTransientException(Exception):
+    """Raised when all fallback models fail due to temporary 503 spikes or timeouts."""
+
+    def __init__(self, message: str, retry_after_seconds: int = 12):
+        super().__init__(message)
+        self.retry_after_seconds = retry_after_seconds
 
 
 def check_and_record_rate_limit() -> Tuple[int, int]:
@@ -183,8 +191,8 @@ Return JSON in this exact schema:
     {
       "row_index": integer (1 to 14),
       "is_cancelled": boolean,
-      "pwh": string or null (Batch PWH number),
-      "ord_no": string or null (Order number),
+      "pwh": string or null (Batch PWH number only, without any "PWH." prefix label, e.g. "2638043"),
+      "ord_no": string or null (Order number only, without any "Ord no." prefix label, e.g. "1118496"),
       "family": string or null (e.g. SD6, SD5/1),
       "part_number": string or null (e.g. 1021H0001-H, 512500254),
       "time_start": string or null (format HH:MM),
@@ -271,7 +279,7 @@ Strict Rules:
             }
             try:
                 # Use a fresh connection per call to avoid stale TLS keep-alive EOF errors
-                resp = requests.post(url, json=model_payload, timeout=22)
+                resp = requests.post(url, json=model_payload, timeout=16)
                 if resp.status_code == 200:
                     res_json = resp.json()
                     data = _extract_gemini_json(res_json)
@@ -351,7 +359,7 @@ Strict Rules:
             except requests.exceptions.Timeout:
                 if model_name not in transient_models:
                     transient_models.append(model_name)
-                last_error = f"Request timed out after 22s on {model_name}"
+                last_error = f"Request timed out after 16s on {model_name}"
                 logger.warning("Gemini request timed out on %s", model_name)
             except Exception as exc:
                 if model_name not in transient_models:
@@ -372,7 +380,7 @@ Strict Rules:
 
             # Pass 2: One brief retry only on models that hit a transient 503/network glitch
             if not success and not auth_error and not location_error and transient_models:
-                time.sleep(1.5)
+                time.sleep(1.2)
                 for model_name in transient_models[:2]:
                     if _try_model(model_name, is_retry=True):
                         success = True
@@ -398,10 +406,25 @@ Strict Rules:
 
         if not success or not data:
             active_pool = vertex_models if use_vertex_only else models
-            if active_pool and len(rate_limited_models) == len(active_pool):
+            pool_len = len(active_pool)
+            all_429_or_transient = bool(active_pool) and all(
+                (m in rate_limited_models or m in transient_models) for m in active_pool
+            )
+            if pool_len and (
+                len(rate_limited_models) == pool_len
+                or (
+                    all_429_or_transient
+                    and len(rate_limited_models) >= max(1, (pool_len + 1) // 2)
+                )
+            ):
                 raise GeminiRateLimitException(
-                    "Model rate limit or quota reached across Gemini Flash models. Please try again after 1 minute.",
-                    retry_after_seconds=60,
+                    "Model rate limit or quota reached across Gemini models. Please try again after a brief wait.",
+                    retry_after_seconds=45,
+                )
+            if transient_models:
+                raise GeminiTransientException(
+                    f"Gemini Vision transcription temporarily busy ({last_error}). Please retry.",
+                    retry_after_seconds=12,
                 )
             raise RuntimeError(f"Gemini Vision transcription failed ({last_error}). Please try again.")
 

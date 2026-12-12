@@ -12,7 +12,11 @@ import type {
   HeaderFieldKey,
 } from './types/report';
 import { createEmptyReportSheet } from './data/mockReportData';
-import { recognizeReportScan, getScanQuotaStatus } from './services/recognitionApi';
+import {
+  recognizeReportScan,
+  getScanQuotaStatus,
+  isRetryableRecognitionError,
+} from './services/recognitionApi';
 import { convertBackendResponseToReportSheet } from './utils/recognitionAdapter';
 import { Header } from './components/layout/Header';
 import { StepNavigation } from './components/layout/StepNavigation';
@@ -30,6 +34,12 @@ export function App() {
   // Recognition progress states
   const [isRecognizing, setIsRecognizing] = useState<boolean>(false);
   const [scanProgress, setScanProgress] = useState<ScanProgressState | null>(null);
+  const [batchRetryStatus, setBatchRetryStatus] = useState<{
+    current: number;
+    total: number;
+    sheetIndex: number;
+    detail: string;
+  } | null>(null);
 
   // Keep a ref to uploadedFiles to safely revoke object URLs on app unmount
   const uploadedFilesRef = useRef<UploadedReportImage[]>(uploadedFiles);
@@ -120,6 +130,66 @@ export function App() {
     setCurrentStep('upload');
   };
 
+  const waitCountdown = async (seconds: number, onTick: (remaining: number) => void) => {
+    for (let s = seconds; s > 0; s--) {
+      onTick(s);
+      await new Promise((resolve) => setTimeout(resolve, 1000));
+    }
+  };
+
+  const scanSingleFileWithAutoRetry = async (
+    fileItem: UploadedReportImage,
+    sheetIndex: number,
+    onProgressFraction: (pctFraction: number, detail: string) => void,
+    onWaitTick: (waitDetail: string) => void
+  ): Promise<ReportSheetData> => {
+    const quota = getScanQuotaStatus();
+    if (quota.remaining === 0) {
+      await waitCountdown(quota.resetSeconds, (s) => {
+        onWaitTick(`Paused (${s}s rate limit cooldown)`);
+      });
+    }
+
+    const runAttempt = async (): Promise<ReportSheetData> => {
+      const scanStart = Date.now();
+      onProgressFraction(0.1, '10% — Scanning sheet...');
+      const timer = window.setInterval(() => {
+        const elapsed = Date.now() - scanStart;
+        const frac = Math.min(0.88, 0.1 + 0.78 * (1 - Math.exp(-elapsed / 6500)));
+        onProgressFraction(frac, `${Math.round(frac * 100)}% — Reading entries...`);
+      }, 450);
+
+      try {
+        const recognitionRes = await recognizeReportScan(fileItem.file);
+        const convertedSheet = convertBackendResponseToReportSheet(
+          recognitionRes,
+          sheetIndex,
+          fileItem.id
+        );
+        return {
+          ...convertedSheet,
+          recognitionStatus: 'success',
+          recognitionError: undefined,
+        };
+      } finally {
+        window.clearInterval(timer);
+      }
+    };
+
+    try {
+      return await runAttempt();
+    } catch (err: unknown) {
+      const retryInfo = isRetryableRecognitionError(err);
+      if (!retryInfo.retryable) throw err;
+
+      const waitSecs = Math.min(60, Math.max(8, retryInfo.waitSeconds));
+      await waitCountdown(waitSecs, (s) => {
+        onWaitTick(`Free-tier limit/busy — auto-retrying in ${s}s`);
+      });
+      return await runAttempt();
+    }
+  };
+
   // Run recognition for all uploaded files when continuing from Upload to Review
   const handleProceedToReview = async () => {
     if (uploadedFiles.length === 0 || isRecognizing) return;
@@ -158,80 +228,45 @@ export function App() {
       });
     };
 
-    for (let i = 0; i < totalSheets; i++) {
+    const pendingIndices = items
+      .map((it, idx) => (it.status === 'done' ? -1 : idx))
+      .filter((idx) => idx >= 0);
+
+    for (let pIdx = 0; pIdx < pendingIndices.length; pIdx++) {
+      const i = pendingIndices[pIdx];
       const fileItem = uploadedFiles[i];
       const sheetIndex = i + 1;
       const currentSheet = updatedReports[sheetIndex];
-
-      // Only skip if already recognized for this EXACT file instance
-      if (currentSheet?.recognitionStatus === 'success' && currentSheet?.fileId === fileItem.id) {
-        continue;
-      }
-
-      // If rate limit window is full, countdown smoothly until the next scan slot opens
-      const quota = getScanQuotaStatus();
-      if (quota.remaining === 0) {
-        for (let s = quota.resetSeconds; s > 0; s--) {
-          items[i] = {
-            ...items[i],
-            status: 'waiting',
-            statusDetail: `Paused (${s}s rate limit cooldown)`,
-          };
-          pushProgress(
-            sheetIndex,
-            `Rate limit reached (15 scans/min) — waiting ${s}s before Report ${sheetIndex} of ${totalSheets}`,
-            0
-          );
-          await new Promise((resolve) => setTimeout(resolve, 1000));
-        }
-      }
-
-      const scanStart = Date.now();
-      items[i] = {
-        ...items[i],
-        status: 'scanning',
-        statusDetail: '10% — Scanning sheet...',
-      };
-      pushProgress(
-        sheetIndex,
-        `Report ${sheetIndex} of ${totalSheets} is being scanned — "${fileItem.name}"`,
-        0.1
-      );
-
-      // Ease active sheet progress from 10% up to 88% of its slice while backend responds
-      const progressTimer = window.setInterval(() => {
-        const elapsed = Date.now() - scanStart;
-        const sheetFraction = Math.min(0.88, 0.1 + 0.78 * (1 - Math.exp(-elapsed / 6500)));
-        const sheetPct = Math.round(sheetFraction * 100);
-        items[i] = {
-          ...items[i],
-          status: 'scanning',
-          statusDetail: `${sheetPct}% — Reading entries...`,
-        };
-        pushProgress(
-          sheetIndex,
-          `Report ${sheetIndex} of ${totalSheets} is being scanned — "${fileItem.name}"`,
-          sheetFraction
-        );
-      }, 450);
+      const hasMorePending = pIdx < pendingIndices.length - 1;
 
       try {
-        const recognitionRes = await recognizeReportScan(fileItem.file);
-        const convertedSheet = convertBackendResponseToReportSheet(
-          recognitionRes,
+        const scannedSheet = await scanSingleFileWithAutoRetry(
+          fileItem,
           sheetIndex,
-          fileItem.id
+          (frac, detail) => {
+            items[i] = { ...items[i], status: 'scanning', statusDetail: detail };
+            pushProgress(
+              sheetIndex,
+              `Report ${sheetIndex} of ${totalSheets} is being scanned — "${fileItem.name}"`,
+              frac
+            );
+          },
+          (waitDetail) => {
+            items[i] = { ...items[i], status: 'waiting', statusDetail: waitDetail };
+            pushProgress(
+              sheetIndex,
+              `Report ${sheetIndex} of ${totalSheets}: ${waitDetail}`,
+              0
+            );
+          }
         );
-        updatedReports[sheetIndex] = {
-          ...convertedSheet,
-          recognitionStatus: 'success',
-          recognitionError: undefined,
-        };
+
+        updatedReports[sheetIndex] = scannedSheet;
         completedCount += 1;
         items[i] = {
           ...items[i],
           status: 'done',
-          statusDetail: `${convertedSheet.summaryStats?.recognizedCells ?? 0} fields extracted`,
+          statusDetail: `${scannedSheet.summaryStats?.recognizedCells ?? 0} fields extracted`,
         };
       } catch (err: unknown) {
         const errorMessage =
@@ -251,8 +286,6 @@ export function App() {
           status: 'failed',
           statusDetail: 'Scan failed (you can retry on Review)',
         };
-      } finally {
-        window.clearInterval(progressTimer);
       }
 
       pushProgress(
@@ -262,6 +295,16 @@ export function App() {
           : `All ${totalSheets} ${totalSheets === 1 ? 'report' : 'reports'} scanned (100% done)`,
         0
       );
+
+      // Gentle 2.5s spacing between sheets in multi-page batches to respect Free Tier Flash-Lite RPM
+      if (hasMorePending && totalSheets > 1) {
+        pushProgress(
+          sheetIndex,
+          `Completed Report ${sheetIndex} of ${totalSheets} — pacing 2.5s before next sheet...`,
+          0
+        );
+        await new Promise((resolve) => setTimeout(resolve, 2500));
+      }
     }
 
     await new Promise((resolve) => setTimeout(resolve, 250));
@@ -282,7 +325,11 @@ export function App() {
       const convertedSheet = convertBackendResponseToReportSheet(res, sheetIndex, fileItem.id);
       setReportsData((prev) => ({
         ...prev,
-        [sheetIndex]: convertedSheet,
+        [sheetIndex]: {
+          ...convertedSheet,
+          recognitionStatus: 'success',
+          recognitionError: undefined,
+        },
       }));
       setDataVersion((v) => v + 1);
     } catch (err: unknown) {
@@ -294,11 +341,85 @@ export function App() {
           ...prev,
           [sheetIndex]: {
             ...current,
+            recognitionStatus: current.recognitionStatus === 'success' ? 'success' : 'failed',
             recognitionError: errMsg,
           },
         };
       });
     }
+  };
+
+  // Batch retry all failed sheets from Review Stage with pacing & automatic cooldown retry
+  const handleRetryFailedSheets = async () => {
+    if (batchRetryStatus || isRecognizing) return;
+
+    const failedIndices = Object.values(reportsData)
+      .filter((s) => s.recognitionStatus === 'failed')
+      .map((s) => s.sheetIndex)
+      .sort((a, b) => a - b);
+
+    if (failedIndices.length === 0) return;
+
+    for (let k = 0; k < failedIndices.length; k++) {
+      const sheetIndex = failedIndices[k];
+      const fileItem = uploadedFiles[sheetIndex - 1];
+      if (!fileItem) continue;
+
+      try {
+        const scannedSheet = await scanSingleFileWithAutoRetry(
+          fileItem,
+          sheetIndex,
+          (_frac, detail) => {
+            setBatchRetryStatus({
+              current: k + 1,
+              total: failedIndices.length,
+              sheetIndex,
+              detail: `Retrying Report ${sheetIndex} (${k + 1}/${failedIndices.length}): ${detail}`,
+            });
+          },
+          (waitDetail) => {
+            setBatchRetryStatus({
+              current: k + 1,
+              total: failedIndices.length,
+              sheetIndex,
+              detail: `Report ${sheetIndex} (${k + 1}/${failedIndices.length}): ${waitDetail}`,
+            });
+          }
+        );
+
+        setReportsData((prev) => ({
+          ...prev,
+          [sheetIndex]: scannedSheet,
+        }));
+        setDataVersion((v) => v + 1);
+      } catch (err: unknown) {
+        const errMsg = err instanceof Error ? err.message : 'Retry failed';
+        setReportsData((prev) => {
+          const current = prev[sheetIndex];
+          if (!current) return prev;
+          return {
+            ...prev,
+            [sheetIndex]: {
+              ...current,
+              recognitionStatus: 'failed',
+              recognitionError: errMsg,
+            },
+          };
+        });
+      }
+
+      if (k < failedIndices.length - 1) {
+        setBatchRetryStatus({
+          current: k + 1,
+          total: failedIndices.length,
+          sheetIndex,
+          detail: `Pacing 2.5s before next failed sheet...`,
+        });
+        await new Promise((resolve) => setTimeout(resolve, 2500));
+      }
+    }
+
+    setBatchRetryStatus(null);
   };
 
   // Header field edit handler
@@ -780,6 +901,8 @@ export function App() {
             onConfirmAllSheet={handleConfirmAllSheet}
             onSelectField={handleSelectField}
             onReRunRecognition={handleReRunRecognition}
+            onRetryFailedSheets={handleRetryFailedSheets}
+            batchRetryStatus={batchRetryStatus}
             onToggleFieldFlag={handleToggleFieldFlag}
             onClearSheet={handleClearSheet}
             onBack={() => setCurrentStep('upload')}

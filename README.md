@@ -20,7 +20,7 @@ Built using FastAPI for the backend, React + Vite + Tailwind for the UI, and Goo
 
 - **Frontend**: React 19, TypeScript, Vite, Tailwind CSS, Lucide icons, pdfjs-dist, xlsx-js-style
 - **Backend**: Python 3.12, FastAPI, OpenCV (layout alignment and deskew), Requests, Pydantic v2
-- **AI Engine**: Google Gemini Flash Vision (`gemini-3.6-flash` with multi-model fallback and 15 RPM sliding-window tracking)
+- **AI Engine**: Google Gemini Flash-Lite Vision (`gemini-3.5-flash-lite`, `gemini-3.1-flash-lite`, `gemini-flash-lite-latest` primary with backup to `gemini-3.6-flash` and `gemini-3-flash-preview`, plus 15 RPM quota tracking)
 
 ---
 
@@ -87,7 +87,7 @@ The repository includes `api/index.py`, `vercel.json`, and root `requirements.tx
 
 1. Remove any stale `VITE_API_URL` from Vercel Environment Variables so the frontend calls same-origin `/api/v1/...`.
 2. Add `GEMINI_API_KEY` and `ENVIRONMENT=production` under Vercel → Project Settings → Environment Variables (plus `VERCEL_SUPPORT_LARGE_FUNCTIONS=1` if your project needs the 5 GB Python bundle cap).
-3. Optional: set `GEMINI_MODELS` (comma-separated, e.g. `gemini-3.6-flash,gemini-3.5-flash-lite,gemini-flash-lite-latest,gemini-3-flash-preview`), `GEMINI_VERTEX_MODELS`, or `GEMINI_THINKING_BUDGET_ZERO_MODELS` in Environment Variables to change or upgrade Gemini models in seconds without touching code.
+3. Optional: set `GEMINI_MODELS` (comma-separated, e.g. `gemini-3.5-flash-lite,gemini-3.1-flash-lite,gemini-flash-lite-latest,gemini-3.6-flash,gemini-3-flash-preview`), `GEMINI_VERTEX_MODELS`, or `GEMINI_THINKING_BUDGET_ZERO_MODELS` in Environment Variables to change or upgrade Gemini models in seconds without touching code.
 4. Oversized camera photos are automatically resized in-browser before upload to stay comfortably under Vercel's 4.5 MB payload limit, while multi-page PDFs (up to 50 MB) are split locally page-by-page before scanning.
 
 ---

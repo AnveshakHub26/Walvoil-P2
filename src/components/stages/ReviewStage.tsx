@@ -40,6 +40,13 @@ interface ReviewStageProps {
   onConfirmAllSheet?: (sheetIndex: number) => void;
   onSelectField?: (sheetIndex: number, fieldId: string) => void;
   onReRunRecognition?: (sheetIndex: number) => Promise<void>;
+  onRetryFailedSheets?: () => Promise<void>;
+  batchRetryStatus?: {
+    current: number;
+    total: number;
+    sheetIndex: number;
+    detail: string;
+  } | null;
   onToggleFieldFlag: (sheetIndex: number, rowId: string, field: string) => void;
   onClearSheet?: (sheetIndex: number) => void;
   onBack: () => void;
@@ -57,6 +64,8 @@ export const ReviewStage: React.FC<ReviewStageProps> = ({
   onConfirmAllSheet,
   onSelectField,
   onReRunRecognition,
+  onRetryFailedSheets,
+  batchRetryStatus = null,
   onToggleFieldFlag,
   onClearSheet,
   onBack,
@@ -80,7 +89,15 @@ export const ReviewStage: React.FC<ReviewStageProps> = ({
   }, []);
 
   // Convert reportsData dictionary to ordered array
-  const sheetsList = Object.values(reportsData).sort((a, b) => a.sheetIndex - b.sheetIndex);
+  const sheetsList = useMemo(
+    () => Object.values(reportsData).sort((a, b) => a.sheetIndex - b.sheetIndex),
+    [reportsData]
+  );
+  const failedSheets = useMemo(
+    () => sheetsList.filter((s) => s.recognitionStatus === 'failed'),
+    [sheetsList]
+  );
+  const isBusyScanning = isReRecognizing || Boolean(batchRetryStatus);
 
   // Derive bounded active sheet index during render
   const safeActiveIndex =
@@ -89,7 +106,10 @@ export const ReviewStage: React.FC<ReviewStageProps> = ({
       : 1;
 
   // Active sheet
-  const activeSheet = reportsData[safeActiveIndex] || sheetsList[0];
+  const activeSheet = useMemo(
+    () => reportsData[safeActiveIndex] || sheetsList[0],
+    [reportsData, safeActiveIndex, sheetsList]
+  );
 
   // Associated uploaded file for the active sheet
   const activeFile = uploadedFiles[safeActiveIndex - 1];
@@ -236,6 +256,44 @@ export const ReviewStage: React.FC<ReviewStageProps> = ({
         </div>
       </div>
 
+      {/* Failed Batch Summary Banner */}
+      {(failedSheets.length > 0 || batchRetryStatus) && (
+        <div className="bg-red-50 border border-red-200 rounded px-3.5 py-2.5 text-xs text-red-950 flex flex-col sm:flex-row sm:items-center justify-between gap-2.5 shadow-2xs">
+          <div className="flex items-start gap-2 min-w-0">
+            <AlertTriangle className="w-4 h-4 text-red-600 shrink-0 mt-0.5" />
+            <div className="min-w-0">
+              {batchRetryStatus ? (
+                <span>
+                  <strong className="font-semibold">Batch Retry Running: </strong>
+                  {batchRetryStatus.detail}
+                </span>
+              ) : (
+                <span>
+                  <strong className="font-semibold">
+                    {failedSheets.length} {failedSheets.length === 1 ? 'report' : 'reports'} did not complete scanning
+                  </strong>{' '}
+                  ({failedSheets.map((s) => s.sheetName).join(', ')}). Click Retry Failed Pages to run them again cleanly with cooldown pacing.
+                </span>
+              )}
+            </div>
+          </div>
+          {onRetryFailedSheets && failedSheets.length > 0 && (
+            <Button
+              variant="walvoil-red"
+              size="sm"
+              icon={<RefreshCw className={`w-3.5 h-3.5 ${batchRetryStatus ? 'animate-spin' : ''}`} />}
+              onClick={onRetryFailedSheets}
+              disabled={isBusyScanning}
+              className="shrink-0 shadow-xs"
+            >
+              {batchRetryStatus
+                ? `Retrying (${batchRetryStatus.current}/${batchRetryStatus.total})...`
+                : `Retry Failed Pages (${failedSheets.length})`}
+            </Button>
+          )}
+        </div>
+      )}
+
       {/* Empty Sheet Banner */}
       {isSheetEmpty && !activeSheet?.recognitionError && (
         <div className="bg-slate-50 border border-slate-200 rounded p-3 text-xs text-slate-700 flex flex-col sm:flex-row sm:items-center justify-between gap-3 shadow-2xs">
@@ -253,10 +311,14 @@ export const ReviewStage: React.FC<ReviewStageProps> = ({
                 size="sm"
                 icon={<RefreshCw className={`w-3.5 h-3.5 ${isReRecognizing ? 'animate-spin' : ''}`} />}
                 onClick={handleReRun}
-                disabled={isReRecognizing || quotaStatus.remaining === 0}
+                disabled={isBusyScanning || quotaStatus.remaining === 0}
                 className="shrink-0 shadow-xs"
               >
-                {quotaStatus.remaining === 0 ? `Wait (${quotaStatus.resetSeconds}s)` : 'Scan Sheet'}
+                {isReRecognizing
+                  ? 'Scanning...'
+                  : quotaStatus.remaining === 0
+                  ? `Wait (${quotaStatus.resetSeconds}s)`
+                  : 'Scan Sheet'}
               </Button>
             )}
           </div>
@@ -279,10 +341,10 @@ export const ReviewStage: React.FC<ReviewStageProps> = ({
                 size="sm"
                 icon={<RefreshCw className={`w-3.5 h-3.5 ${isReRecognizing ? 'animate-spin' : ''}`} />}
                 onClick={handleReRun}
-                disabled={isReRecognizing || quotaStatus.remaining === 0}
+                disabled={isBusyScanning || quotaStatus.remaining === 0}
                 title="Re-scan this sheet"
               >
-                Re-scan
+                {isReRecognizing ? 'Re-scanning...' : 'Re-scan'}
               </Button>
             )}
           </div>
@@ -304,10 +366,14 @@ export const ReviewStage: React.FC<ReviewStageProps> = ({
                 size="sm"
                 icon={<RefreshCw className={`w-3.5 h-3.5 ${isReRecognizing ? 'animate-spin' : ''}`} />}
                 onClick={handleReRun}
-                disabled={isReRecognizing || quotaStatus.remaining === 0}
+                disabled={isBusyScanning || quotaStatus.remaining === 0}
                 className="shrink-0 shadow-xs"
               >
-                {quotaStatus.remaining === 0 ? `Wait (${quotaStatus.resetSeconds}s)` : 'Retry Scan'}
+                {isReRecognizing
+                  ? 'Retrying...'
+                  : quotaStatus.remaining === 0
+                  ? `Wait (${quotaStatus.resetSeconds}s)`
+                  : 'Retry Scan'}
               </Button>
             )}
           </div>

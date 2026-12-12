@@ -551,10 +551,19 @@ async def recognize_dpr_endpoint(
             )
             return recognition_result
         except Exception as exc:
-            from app.services.gemini_service import GeminiRateLimitException
+            from app.services.gemini_service import (
+                GeminiRateLimitException,
+                GeminiTransientException,
+            )
             if isinstance(exc, GeminiRateLimitException):
                 raise HTTPException(
                     status_code=status.HTTP_429_TOO_MANY_REQUESTS,
+                    detail=str(exc),
+                    headers={"Retry-After": str(exc.retry_after_seconds)},
+                )
+            if isinstance(exc, GeminiTransientException):
+                raise HTTPException(
+                    status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
                     detail=str(exc),
                     headers={"Retry-After": str(exc.retry_after_seconds)},
                 )

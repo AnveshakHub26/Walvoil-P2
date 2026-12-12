@@ -171,6 +171,66 @@ export function getScanQuotaStatus(): { remaining: number; resetSeconds: number;
   return { remaining, resetSeconds, currentCount: count };
 }
 
+export class RecognitionApiError extends Error {
+  status: number;
+  retryAfterSeconds?: number;
+  retryable: boolean;
+
+  constructor(
+    message: string,
+    status: number,
+    retryAfterSeconds?: number,
+    retryable: boolean = false
+  ) {
+    super(message);
+    this.name = 'RecognitionApiError';
+    this.status = status;
+    this.retryAfterSeconds = retryAfterSeconds;
+    this.retryable = retryable;
+  }
+}
+
+export function isRetryableRecognitionError(err: unknown): {
+  retryable: boolean;
+  waitSeconds: number;
+  message: string;
+} {
+  if (err instanceof RecognitionApiError) {
+    const defaultWait = err.status === 429 ? 45 : 12;
+    const waitSeconds =
+      err.retryAfterSeconds && err.retryAfterSeconds > 0
+        ? err.retryAfterSeconds
+        : defaultWait;
+    return {
+      retryable: err.retryable,
+      waitSeconds,
+      message: err.message,
+    };
+  }
+
+  const msg = err instanceof Error ? err.message : 'Could not reach the scanning service.';
+  const lower = msg.toLowerCase();
+  const matchesTransient =
+    err instanceof TypeError ||
+    lower.includes('429') ||
+    lower.includes('503') ||
+    lower.includes('504') ||
+    lower.includes('high demand') ||
+    lower.includes('temporarily busy') ||
+    lower.includes('temporarily unavailable') ||
+    lower.includes('rate limit') ||
+    lower.includes('quota') ||
+    lower.includes('timed out') ||
+    lower.includes('failed to fetch');
+
+  const waitSeconds = lower.includes('429') || lower.includes('quota') || lower.includes('rate limit') ? 45 : 12;
+  return {
+    retryable: matchesTransient,
+    waitSeconds,
+    message: msg,
+  };
+}
+
 export async function recognizeReportScan(
   file: File
 ): Promise<BackendRecognitionResponse> {
@@ -187,10 +247,14 @@ export async function recognizeReportScan(
 
   if (!response.ok) {
     let errorDetail = `Recognition request failed with HTTP ${response.status}`;
+    const retryHeader = response.headers.get('Retry-After');
+    const parsedRetry = retryHeader ? parseInt(retryHeader, 10) : NaN;
+    const retryAfterSeconds = Number.isFinite(parsedRetry) && parsedRetry > 0 ? parsedRetry : undefined;
+
     if (response.status === 413) {
       errorDetail = 'Image file is too large for upload (max 4.5 MB). Please try a clearer crop or lower-resolution photo.';
     } else if (response.status === 504) {
-      errorDetail = 'Recognition timed out while waiting for Gemini Vision. Please click Retry Scan.';
+      errorDetail = 'Recognition timed out while waiting for Gemini Vision. Retrying or clicking Retry Scan will try again.';
     } else {
       try {
         const rawText = await response.text();
@@ -211,7 +275,18 @@ export async function recognizeReportScan(
         // Use fallback errorDetail
       }
     }
-    throw new Error(errorDetail);
+    const lowerErr = errorDetail.toLowerCase();
+    const isRetryable =
+      response.status === 429 ||
+      response.status === 503 ||
+      response.status === 504 ||
+      lowerErr.includes('503') ||
+      lowerErr.includes('429') ||
+      lowerErr.includes('high demand') ||
+      lowerErr.includes('quota') ||
+      lowerErr.includes('rate limit');
+
+    throw new RecognitionApiError(errorDetail, response.status, retryAfterSeconds, isRetryable);
   }
 
   const result: BackendRecognitionResponse = await response.json();

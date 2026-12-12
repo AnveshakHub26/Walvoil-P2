@@ -38,6 +38,7 @@ export const DownloadStage: React.FC<DownloadStageProps> = ({
   onReset,
 }) => {
   const sheets = Object.values(reportsData).sort((a, b) => a.sheetIndex - b.sheetIndex);
+  const failedSheets = sheets.filter((s) => s.recognitionStatus === 'failed');
   const hasReports = sheets.length > 0;
 
   // Compile immediately during initial state setup if reports are available (avoids cascading effect re-renders)
@@ -201,6 +202,33 @@ export const DownloadStage: React.FC<DownloadStageProps> = ({
           </button>
         </div>
       </div>
+
+      {/* Failed Sheets Notice */}
+      {failedSheets.length > 0 && (
+        <div
+          role="alert"
+          className="bg-red-50 border border-red-200 rounded-xl p-4 text-xs text-red-900 flex items-center justify-between gap-3 shadow-2xs"
+        >
+          <div className="flex items-start gap-2.5">
+            <AlertTriangle className="w-4 h-4 text-red-600 shrink-0 mt-0.5" />
+            <div>
+              <span className="font-semibold block text-red-950">
+                {failedSheets.length} {failedSheets.length === 1 ? 'Report Sheet Is Blank (Scan Failed)' : 'Report Sheets Are Blank (Scan Failed)'}
+              </span>
+              <p className="mt-0.5 text-red-800">
+                {failedSheets.map((s) => s.sheetName).join(', ')} did not finish scanning. Return to Review Sheets and click "Retry Failed Pages" if you want them populated before downloading.
+              </p>
+            </div>
+          </div>
+          <button
+            type="button"
+            onClick={onBack}
+            className="px-3.5 py-2 bg-white hover:bg-red-100 text-red-800 border border-red-300 text-xs font-bold rounded-lg shadow-2xs transition-colors shrink-0 cursor-pointer"
+          >
+            Back to Review
+          </button>
+        </div>
+      )}
 
       {/* Outdated Workbook Warning if user edited in Review stage after generation */}
       {isWorkbookOutdated && (

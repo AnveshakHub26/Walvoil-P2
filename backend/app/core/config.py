@@ -12,15 +12,17 @@ import os
 from typing import List, Tuple
 
 DEFAULT_GEMINI_MODELS: List[str] = [
-    "gemini-3.6-flash",
     "gemini-3.5-flash-lite",
+    "gemini-3.1-flash-lite",
     "gemini-flash-lite-latest",
+    "gemini-3.6-flash",
     "gemini-3-flash-preview",
 ]
 DEFAULT_GEMINI_VERTEX_MODELS: List[str] = [
+    "gemini-3.5-flash-lite",
+    "gemini-3.1-flash-lite",
     "gemini-3.6-flash",
     "gemini-3-flash-preview",
-    "gemini-3.5-flash-lite",
 ]
 DEFAULT_GEMINI_NO_THINKING_MODELS: List[str] = ["gemini-3.6-flash"]
 

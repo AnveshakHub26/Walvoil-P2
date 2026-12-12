@@ -23,6 +23,7 @@ export const ReviewPageTabs: React.FC<ReviewPageTabsProps> = ({
 
         {sheets.map((sheet) => {
           const isActive = sheet.sheetIndex === activeSheetIndex;
+          const isFailed = sheet.recognitionStatus === 'failed';
 
           // Check if any fields in headers or rows are flagged
           let checkCount = 0;
@@ -42,14 +43,30 @@ export const ReviewPageTabs: React.FC<ReviewPageTabsProps> = ({
               onClick={() => onSelectSheet(sheet.sheetIndex)}
               className={`px-3 py-1.5 text-xs font-medium rounded transition-all whitespace-nowrap flex items-center gap-2 border cursor-pointer ${
                 isActive
-                  ? 'bg-[#0f2a4a] text-white border-[#0f2a4a] shadow-xs'
+                  ? isFailed
+                    ? 'bg-red-700 text-white border-red-700 shadow-xs'
+                    : 'bg-[#0f2a4a] text-white border-[#0f2a4a] shadow-xs'
+                  : isFailed
+                  ? 'bg-red-50 text-red-800 border-red-300 hover:bg-red-100'
                   : 'bg-slate-50 text-slate-700 border-slate-200 hover:bg-slate-100 hover:text-slate-900'
               }`}
             >
               <span>{sheet.sheetName}</span>
 
               {/* Status Indicator */}
-              {checkCount > 0 ? (
+              {isFailed ? (
+                <span
+                  className={`inline-flex items-center text-[10px] font-bold px-1.5 py-0.2 rounded-full ${
+                    isActive
+                      ? 'bg-white text-red-800'
+                      : 'bg-red-100 text-red-800 border border-red-300'
+                  }`}
+                  title={sheet.recognitionError || 'Scan failed — click to retry'}
+                >
+                  <AlertCircle className="w-2.5 h-2.5 mr-0.5 inline" />
+                  Failed
+                </span>
+              ) : checkCount > 0 ? (
                 <span
                   className={`inline-flex items-center text-[10px] font-bold px-1.5 py-0.2 rounded-full ${
                     isActive

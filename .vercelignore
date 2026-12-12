@@ -2,22 +2,21 @@
 backend/.venv/
 backend/venv/
 backend/.cache/
-backend/evaluation/
 backend/samples/
+backend/tests/
 backend/logs/
-backend/test_*.py
 backend/.env
 backend/.env.*
 
-# Node / Build / VCS artifacts
+# Node / Build / Docs / Test artifacts
 node_modules/
 dist/
 dist-ssr/
+docs/
+tests/
 .git/
 .pytest_cache/
 .vscode/
 *.log
+*.pdf
 scratch*
-test_full_sheet.jpg
-test_phase14.ts
-export_e2e_excel.ts

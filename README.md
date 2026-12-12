@@ -18,7 +18,7 @@ Built using FastAPI for the backend, React + Vite + Tailwind for the UI, and Goo
 
 ## Tech Stack
 
-- **Frontend**: React 18, TypeScript, Vite, Tailwind CSS, Lucide icons, xlsx-js-style
+- **Frontend**: React 19, TypeScript, Vite, Tailwind CSS, Lucide icons, pdfjs-dist, xlsx-js-style
 - **Backend**: Python 3.12, FastAPI, OpenCV (layout alignment and deskew), Requests, Pydantic v2
 - **AI Engine**: Google Gemini Flash Vision (`gemini-3.6-flash` with multi-model fallback and 15 RPM sliding-window tracking)
 
@@ -113,7 +113,12 @@ The repository includes `api/index.py`, `vercel.json`, and root `requirements.tx
 │   │       ├── gemini_service.py      # Vision extraction & fallback routing
 │   │       ├── layout_detection.py    # OpenCV deskew and cell bounding boxes
 │   │       └── image_preprocessing.py # Bilateral filtering and contrast (CLAHE)
-│   └── requirements.txt
+│   ├── samples/                       # Reference Walvoil DPR test sheets
+│   ├── tests/                         # Backend test suites (API, preprocessing, layout, readiness)
+│   ├── Dockerfile                     # Non-root Python 3.12 container for Docker / Cloud Run
+│   └── requirements.txt               # Full backend dependencies
+├── docs/
+│   └── Walvoil_DPR_Technical_Report.pdf # Living 15-page project & architecture report tracker
 ├── src/
 │   ├── components/
 │   │   ├── common/                    # Shared UI buttons, badges, and quota indicator
@@ -121,6 +126,9 @@ The repository includes `api/index.py`, `vercel.json`, and root `requirements.tx
 │   │   └── stages/                    # Upload, Review, and Export stages
 │   ├── services/                      # API client functions
 │   └── utils/                         # PDF splitter, image compressor, Excel export
+├── tests/
+│   └── test_phase14.ts                # Frontend adaptation, review state & Excel export checks
+├── docker-compose.yml                 # Local / internal Docker container setup
 ├── requirements.txt                   # Root Python dependencies for Vercel
 ├── vercel.json                        # Unified Vite + Python routing & region config
 ├── package.json

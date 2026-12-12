@@ -13,6 +13,7 @@ Implements Phase 11 layout detection:
 """
 
 import os
+import tempfile
 from typing import Any, Dict, List, Optional, Tuple
 import cv2
 import numpy as np
@@ -48,11 +49,7 @@ COLUMN_DEFINITIONS: List[Tuple[str, float, float, bool]] = [
     ("total_time", 0.935, 1.000, False),
 ]
 
-DIAGNOSTICS_DIR = os.path.join(
-    os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__)))),
-    "evaluation",
-    "diagnostics",
-)
+DIAGNOSTICS_DIR = os.path.join(tempfile.gettempdir(), "walvoil_diagnostics")
 
 
 def order_corner_points(pts: np.ndarray) -> np.ndarray:

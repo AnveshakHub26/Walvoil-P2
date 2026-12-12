@@ -13,10 +13,10 @@
  * 9. Non-mutating field format validation
  */
 
-import { convertBackendResponseToReportSheet, validateFieldValue } from './src/utils/recognitionAdapter.ts';
-import { generateExcelWorkbook } from './src/utils/excelGenerator.ts';
-import type { BackendRecognitionResponse } from './src/services/recognitionApi.ts';
-import type { ReportSheetData } from './src/types/report.ts';
+import { convertBackendResponseToReportSheet, validateFieldValue } from '../src/utils/recognitionAdapter.ts';
+import { generateExcelWorkbook } from '../src/utils/excelGenerator.ts';
+import type { BackendRecognitionResponse } from '../src/services/recognitionApi.ts';
+import type { ReportSheetData } from '../src/types/report.ts';
 
 let passed = 0;
 let failed = 0;

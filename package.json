@@ -7,7 +7,7 @@
     "dev": "vite",
     "build": "tsc -b && vite build",
     "lint": "oxlint",
-    "test": "node --experimental-strip-types test_phase14.ts",
+    "test": "node --experimental-strip-types tests/test_phase14.ts",
     "preview": "vite preview"
   },
   "dependencies": {

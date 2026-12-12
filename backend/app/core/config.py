@@ -11,6 +11,25 @@ Provides centralized, environment-based configuration for:
 import os
 from typing import List, Tuple
 
+DEFAULT_GEMINI_MODELS: List[str] = [
+    "gemini-3.6-flash",
+    "gemini-3.5-flash-lite",
+    "gemini-flash-lite-latest",
+    "gemini-3-flash-preview",
+]
+DEFAULT_GEMINI_VERTEX_MODELS: List[str] = [
+    "gemini-3.6-flash",
+    "gemini-3-flash-preview",
+    "gemini-3.5-flash-lite",
+]
+DEFAULT_GEMINI_NO_THINKING_MODELS: List[str] = ["gemini-3.6-flash"]
+
+
+def parse_csv_list(raw_value: str, default: List[str]) -> List[str]:
+    """Parse a comma-separated env setting into a clean list with fallback defaults."""
+    items = [item.strip() for item in raw_value.split(",") if item.strip()]
+    return items if items else list(default)
+
 
 class Settings:
     """Application settings loaded from environment variables with safe defaults."""
@@ -87,6 +106,19 @@ class Settings:
     # Selected Hybrid Pretrained Models (ASLY-DPR-REV01)
     MODEL_TROCR_SMALL: str = "microsoft/trocr-small-handwritten"
     MODEL_PPOCR_REC: str = "en_PP-OCRv5_mobile_rec"
+
+    # Gemini Vision Model Priority Configuration (overridable via environment variables)
+    GEMINI_MODELS: List[str] = parse_csv_list(
+        os.getenv("GEMINI_MODELS", ""), DEFAULT_GEMINI_MODELS
+    )
+    GEMINI_VERTEX_MODELS: List[str] = parse_csv_list(
+        os.getenv("GEMINI_VERTEX_MODELS", ""), DEFAULT_GEMINI_VERTEX_MODELS
+    )
+    GEMINI_THINKING_BUDGET_ZERO_MODELS: List[str] = parse_csv_list(
+        os.getenv("GEMINI_THINKING_BUDGET_ZERO_MODELS", "")
+        or os.getenv("GEMINI_NO_THINKING_MODELS", ""),
+        DEFAULT_GEMINI_NO_THINKING_MODELS,
+    )
 
     # Model Execution Settings
     RECOGNITION_DEVICE: str = os.getenv("RECOGNITION_DEVICE", "cpu")

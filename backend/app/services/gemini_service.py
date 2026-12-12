@@ -19,6 +19,12 @@ from typing import Any, Dict, List, Optional, Tuple
 import cv2
 import requests
 
+from app.core.config import (
+    DEFAULT_GEMINI_MODELS,
+    DEFAULT_GEMINI_NO_THINKING_MODELS,
+    DEFAULT_GEMINI_VERTEX_MODELS,
+    parse_csv_list,
+)
 from app.schemas.recognition import (
     DPRRecognitionResponse,
     ProductionTableRow,
@@ -212,19 +218,24 @@ Strict Rules:
             "generationConfig": {"responseMimeType": "application/json"}
         }
 
-        # Active multimodal Flash models ordered by speed, accuracy, and availability
-        models = [
-            "gemini-3.6-flash",
-            "gemini-3.5-flash-lite",
-            "gemini-flash-lite-latest",
-            "gemini-3-flash-preview",
-        ]
-        # Only models verified to accept thinkingBudget=0 use it for faster ~8s responses
+        # Active multimodal Flash models loaded from env (falls back to safe defaults)
+        models = parse_csv_list(os.getenv("GEMINI_MODELS", ""), DEFAULT_GEMINI_MODELS)
+        vertex_models = parse_csv_list(
+            os.getenv("GEMINI_VERTEX_MODELS", ""), DEFAULT_GEMINI_VERTEX_MODELS
+        )
+        no_thinking_raw = (
+            os.getenv("GEMINI_THINKING_BUDGET_ZERO_MODELS", "")
+            or os.getenv("GEMINI_NO_THINKING_MODELS", "")
+        )
+        no_thinking_models = set(
+            parse_csv_list(no_thinking_raw, DEFAULT_GEMINI_NO_THINKING_MODELS)
+        )
         model_gen_configs: Dict[str, Dict[str, Any]] = {
-            "gemini-3.6-flash": {
+            m: {
                 "responseMimeType": "application/json",
                 "thinkingConfig": {"thinkingBudget": 0},
-            },
+            }
+            for m in no_thinking_models
         }
         use_vertex_only = os.getenv("GEMINI_USE_VERTEX", "false").lower() == "true"
         active_model_used = models[0]
@@ -241,12 +252,22 @@ Strict Rules:
                 return f"https://aiplatform.googleapis.com/v1/publishers/google/models/{model_name}:generateContent?key={active_key}"
             return f"https://generativelanguage.googleapis.com/v1beta/models/{model_name}:generateContent?key={active_key}"
 
-        def _try_model(model_name: str, is_retry: bool = False, vertex: bool = False) -> bool:
+        def _try_model(
+            model_name: str,
+            is_retry: bool = False,
+            vertex: bool = False,
+            allow_thinking_override: bool = True,
+        ) -> bool:
             nonlocal active_model_used, data, auth_error, location_error, last_error
             url = _build_url(model_name, vertex=vertex)
+            gen_cfg = (
+                model_gen_configs.get(model_name, payload["generationConfig"])
+                if allow_thinking_override
+                else payload["generationConfig"]
+            )
             model_payload = {
                 **payload,
-                "generationConfig": model_gen_configs.get(model_name, payload["generationConfig"]),
+                "generationConfig": gen_cfg,
             }
             try:
                 # Use a fresh connection per call to avoid stale TLS keep-alive EOF errors
@@ -272,6 +293,25 @@ Strict Rules:
                     last_error = location_error
                     logger.error("Gemini %s rejected server region: %s", model_name, err_msg)
                     return False
+
+                # If a model rejects thinkingConfig with 400 INVALID_ARGUMENT, retry it cleanly without thinkingConfig
+                if (
+                    resp.status_code == 400
+                    and allow_thinking_override
+                    and "thinkingConfig" in gen_cfg
+                    and "api key" not in err_msg.lower()
+                ):
+                    logger.warning(
+                        "Gemini %s rejected thinkingConfig (HTTP 400: %s); retrying without thinkingConfig",
+                        model_name,
+                        err_msg,
+                    )
+                    return _try_model(
+                        model_name,
+                        is_retry=is_retry,
+                        vertex=vertex,
+                        allow_thinking_override=False,
+                    )
 
                 is_key_error = resp.status_code in (401, 403) or (
                     resp.status_code == 400 and "api key" in err_msg.lower()
@@ -300,7 +340,12 @@ Strict Rules:
                 logger.warning("Gemini connection/TLS glitch on %s: %s", model_name, safe_exc)
                 if not is_retry:
                     time.sleep(0.3)
-                    return _try_model(model_name, is_retry=True, vertex=vertex)
+                    return _try_model(
+                        model_name,
+                        is_retry=True,
+                        vertex=vertex,
+                        allow_thinking_override=allow_thinking_override,
+                    )
                 if model_name not in transient_models:
                     transient_models.append(model_name)
             except requests.exceptions.Timeout:
@@ -337,7 +382,7 @@ Strict Rules:
 
         # Vertex AI Express path: used explicitly (GEMINI_USE_VERTEX=true) or if consumer endpoint geo-blocked
         if not success and not auth_error and (use_vertex_only or location_error):
-            for model_name in ["gemini-3.6-flash", "gemini-3-flash-preview", "gemini-2.5-flash"]:
+            for model_name in vertex_models:
                 if _try_model(model_name, vertex=True):
                     success = True
                     location_error = None
@@ -352,7 +397,8 @@ Strict Rules:
             raise RuntimeError(f"Gemini Vision transcription failed ({location_error}).")
 
         if not success or not data:
-            if len(rate_limited_models) == len(models):
+            active_pool = vertex_models if use_vertex_only else models
+            if active_pool and len(rate_limited_models) == len(active_pool):
                 raise GeminiRateLimitException(
                     "Model rate limit or quota reached across Gemini Flash models. Please try again after 1 minute.",
                     retry_after_seconds=60,

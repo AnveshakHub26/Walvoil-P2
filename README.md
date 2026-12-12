@@ -86,8 +86,9 @@ Frontend runs at `http://localhost:5173`.
 The repository includes `api/index.py`, `vercel.json`, and root `requirements.txt` so both the React UI and FastAPI backend deploy together on one Vercel domain:
 
 1. Remove any stale `VITE_API_URL` from Vercel Environment Variables so the frontend calls same-origin `/api/v1/...`.
-2. Add `GEMINI_API_KEY` and `ENVIRONMENT=production` under Vercel → Project Settings → Environment Variables.
-3. Oversized camera photos are automatically resized in-browser before upload to stay comfortably under Vercel's 4.5 MB payload limit, while multi-page PDFs (up to 50 MB) are split locally page-by-page before scanning.
+2. Add `GEMINI_API_KEY` and `ENVIRONMENT=production` under Vercel → Project Settings → Environment Variables (plus `VERCEL_SUPPORT_LARGE_FUNCTIONS=1` if your project needs the 5 GB Python bundle cap).
+3. Optional: set `GEMINI_MODELS` (comma-separated, e.g. `gemini-3.6-flash,gemini-3.5-flash-lite,gemini-flash-lite-latest,gemini-3-flash-preview`), `GEMINI_VERTEX_MODELS`, or `GEMINI_THINKING_BUDGET_ZERO_MODELS` in Environment Variables to change or upgrade Gemini models in seconds without touching code.
+4. Oversized camera photos are automatically resized in-browser before upload to stay comfortably under Vercel's 4.5 MB payload limit, while multi-page PDFs (up to 50 MB) are split locally page-by-page before scanning.
 
 ---
 
